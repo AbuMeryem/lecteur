@@ -1,4 +1,6 @@
-# Lecteur
+<img src="lecteur/assets/lecteur.png" width="128" alt="">
+
+# WatchTheHeck
 
 Un lecteur vidéo pour Windows, sobre et fluide, dans l'esprit de l'app TV d'Apple. Il repose sur le moteur de VLC : il lit tous les formats que VLC lit (mkv, mp4, avi, HEVC 10 bits, AV1, HDR…).
 
@@ -6,11 +8,11 @@ Le dépôt contient aussi un petit module Windhawk qui remplace l'indicateur de 
 
 ## Télécharger
 
-Prendre `Lecteur-windows-x64.zip` dans la [dernière version](https://github.com/AbuMeryem/lecteur/releases/latest), le décompresser où l'on veut, lancer `Lecteur.exe`. Rien d'autre à installer : le moteur de VLC est inclus, VLC peut être désinstallé.
+Prendre `WatchTheHeck-windows-x64.zip` dans la [dernière version](https://github.com/AbuMeryem/lecteur/releases/latest), le décompresser où l'on veut, lancer `Lecteur.exe`. Rien d'autre à installer : le moteur de VLC est inclus, VLC peut être désinstallé.
 
 Pour en faire le lecteur par défaut, voir [plus bas](#lecteur-par-défaut).
 
-## Ce que fait Lecteur
+## Ce que fait WatchTheHeck
 
 - Choisit seul la version originale et les sous-titres français complets. Si le film n'a pas de version originale, il n'affiche que les sous-titres forcés.
 - Sous-titres en Inter semi-gras, avec un halo noir. La taille et la position reprennent celles de Netflix.
@@ -42,7 +44,7 @@ La deuxième commande copie le moteur de VLC (123 Mo) à côté de `Lecteur.exe`
 
 ## Lecteur par défaut
 
-Pour proposer Lecteur dans « Ouvrir avec » et dans Paramètres > Applications par défaut :
+Pour proposer WatchTheHeck dans « Ouvrir avec » et dans Paramètres > Applications par défaut :
 
 ```
 .venv\Scripts\python tools\associer.py "C:\chemin\vers\dist\Lecteur\Lecteur.exe" --ouvrir
@@ -60,4 +62,4 @@ Windows ne laisse pas un programme se déclarer lui-même lecteur par défaut. L
 
 ## Licences
 
-Code de Lecteur : MIT (voir [LICENSE](LICENSE)). Polices Inter et Instrument Sans : SIL Open Font License, fichiers dans `lecteur/assets/fonts`. VLC, python-vlc et Qt/PySide6 gardent leurs propres licences (LGPL) et ne sont pas inclus dans le code de ce dépôt. La version à télécharger embarque libVLC (LGPL 2.1, licence dans `vlc/COPYING.txt`, code source sur [code.videolan.org](https://code.videolan.org/videolan/vlc)), Qt/PySide6 (LGPL 3) et FFmpeg ([ffmpeg.org](https://ffmpeg.org/legal.html)).
+Code de WatchTheHeck : MIT (voir [LICENSE](LICENSE)). Polices Inter et Instrument Sans : SIL Open Font License, fichiers dans `lecteur/assets/fonts`. VLC, python-vlc et Qt/PySide6 gardent leurs propres licences (LGPL) et ne sont pas inclus dans le code de ce dépôt. La version à télécharger embarque libVLC (LGPL 2.1, licence dans `vlc/COPYING.txt`, code source sur [code.videolan.org](https://code.videolan.org/videolan/vlc)), Qt/PySide6 (LGPL 3) et FFmpeg ([ffmpeg.org](https://ffmpeg.org/legal.html)).

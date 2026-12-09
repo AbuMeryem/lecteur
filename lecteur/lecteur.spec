@@ -62,6 +62,6 @@ exe = EXE(
     icon=os.path.join(HERE, "assets", "lecteur.ico"),
     console=False,
     upx=False,
-    version=None,
+    version=os.path.join(HERE, "version.txt"),
 )
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="Lecteur")

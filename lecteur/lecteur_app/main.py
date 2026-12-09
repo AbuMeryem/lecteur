@@ -7,7 +7,7 @@ from . import paths
 
 
 def parse_args(argv):
-    ap = argparse.ArgumentParser(prog="Lecteur", add_help=True)
+    ap = argparse.ArgumentParser(prog="WatchTheHeck", add_help=True)
     ap.add_argument("fichier", nargs="?", help="video a ouvrir")
     ap.add_argument("--cadre-natif", action="store_true", help="barre de titre Windows (sombre) au lieu du cadre integre")
     ap.add_argument("--selftest", metavar="DOSSIER", help="scenario de test sans ecran (QT_QPA_PLATFORM=offscreen)")
@@ -117,7 +117,7 @@ def main(argv=None):
     QCoreApplication.setApplicationName("Lecteur")
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QGuiApplication(sys.argv[:1])
-    app.setApplicationDisplayName("Lecteur")
+    app.setApplicationDisplayName("WatchTheHeck")
 
     files = [args.fichier] if args.fichier else []
     if not headless:
@@ -162,7 +162,7 @@ def main(argv=None):
     from .winframe import FramelessView, WindowControl
     view = FramelessView(native_frame=args.cadre_natif)
     view.setColor(QColor("#020201"))
-    view.setTitle("Lecteur")
+    view.setTitle("WatchTheHeck")
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     fen = WindowControl(view)
     setup_engine(view.engine(), ctx, fen)

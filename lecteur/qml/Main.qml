@@ -261,7 +261,7 @@ Item {
                 lineHeight: 1.35
                 text: player.missingReason === "32bits"
                       ? "La version de VLC installée est en 32 bits. Lecteur a besoin de VLC 64 bits pour lire vos vidéos. Installez VLC 64 bits (gratuit), puis relancez Lecteur."
-                      : "Lecteur s’appuie sur VLC pour lire tous les formats vidéo. Installez VLC 64 bits (gratuit), puis relancez Lecteur."
+                      : "WatchTheHeck s’appuie sur VLC pour lire tous les formats vidéo. Installez VLC 64 bits (gratuit), puis relancez WatchTheHeck."
             }
             Item { width: 1; height: 6 }
             Item {
