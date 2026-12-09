@@ -75,6 +75,7 @@ def main():
         log.write(m + "\n")
         log.flush()
 
+    os.environ.setdefault("LECTEUR_MUET", "1")    # essai muet : jamais de son dans les oreilles du fondateur
     hdesk = u.CreateDesktopW(DESK, None, None, 0, 0x10000000, None)
     assert hdesk, "CreateDesktop"
     si = SI()

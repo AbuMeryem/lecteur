@@ -142,6 +142,7 @@ Item {
     readonly property bool hoverControls: playGlass.hovered || optGlass.hovered || topGlass.hovered || timeline.hovered
                                           || backBtn.hovered || subMenu.hovered || audMenu.hovered || moreMenu.hovered
                                           || volBubble.hovered || toast.hovered || pipGlass.hovered || pipExit.hovered
+                                          || pipClose.hovered || pipTuck.hovered
     Timer {
         id: idle
         interval: Motion.idleDelay
@@ -244,7 +245,8 @@ Item {
         cursorShape: pv.uiShown ? Qt.ArrowCursor : Qt.BlankCursor
         property point pressPos
         property bool moved: false
-        onPressed: function(m) { pressPos = Qt.point(m.x, m.y); moved = false }
+        onPressed: function(m) { pressPos = Qt.point(m.x, m.y); moved = false; if (pv.pip) pv.pipPress() }
+        onReleased: if (pv.pip && moved) pv.pipRelease()
         onPositionChanged: function(m) {
             // reveil sur l'evenement souris lui-meme (meme image), le HoverHandler du bas couvre les controles
             if (!pressed && (Math.abs(m.x - wakeHover.last.x) > 0.5 || Math.abs(m.y - wakeHover.last.y) > 0.5)) {
@@ -253,8 +255,9 @@ Item {
             if (pressed && !moved && (Math.abs(m.x - pressPos.x) > 4 || Math.abs(m.y - pressPos.y) > 4)) {
                 moved = true
                 clickTimer.stop()
-                if (!fenetre.fullScreen) fenetre.startMove()
+                if (!fenetre.fullScreen && !pv.pip) fenetre.startMove()
             }
+            if (pressed && moved && pv.pip) pv.pipDrag()
         }
         // reponse immediate (des la 1re image) : le clic met en pause tout de suite, sans attendre 220 ms de
         // savoir si un 2e clic suit ; le double-clic annule ce 1er clic et bascule le plein ecran.
@@ -263,6 +266,7 @@ Item {
         onClicked: {
             firstToggled = false
             if (moved) return
+            if (pv.pip && pv.pipStashed) { pv.pipUnstash(); return }     // clic sur la languette : elle ressort
             if (pv.openMenu !== "") { pv.closeMenus(); return }
             if (player.state === "error") return
             pv.togglePlay()
@@ -773,14 +777,139 @@ Item {
         Timer { id: closeLater; interval: Motion.bubbleCloseAfterChoice; onTriggered: pv.closeMenus() }
     }
 
+    // ---------- image dans l'image : deplacement facon iPhone ----------
+    // Ref. image dans l'image d'iOS : la fenetre suit le doigt, puis au lacher elle file avec son elan
+    // (projection WWDC18 « Designing Fluid Interfaces » : deceleration de UIScrollView, 0,998 par ms)
+    // vers le cran le plus proche. Elle ne vit que sur les bords : 18 crans en haut et en bas, 12 sur les cotes.
+    // Lancee au-dela d'un bord lateral, elle se range : il ne reste qu'une languette, le son continue.
+    property bool pipStashed: false
+    property int pipSide: 1                              // -1 gauche, 1 droite
+    readonly property int pipTab: 26                     // largeur de la languette
+    readonly property int pipMargin: 16
+    readonly property int pipStepsLong: 18
+    readonly property int pipStepsShort: 12
+    property bool pipDragging: false
+    property var pipGrab: [0, 0]
+    property var pipStart: [0, 0]
+    property var pipSamples: []
+    onPipChanged: { pipStashed = false; pipDragging = false; pipSide = 1 }
+    SpringValue { id: pipSX; duration: 0.5; bounce: 0.12; onValueChanged: Qt.callLater(pv.pipApply) }
+    SpringValue { id: pipSY; duration: 0.5; bounce: 0.12; onValueChanged: Qt.callLater(pv.pipApply) }
+    function pipApply() { if (pv.pip && !pipDragging) fenetre.moveTo(pipSX.value, pipSY.value) }
+    function pipBounds(w, h) {
+        const a = fenetre.workArea(), m = pipMargin
+        return { x0: a[0] + m, x1: a[0] + a[2] - w - m, y0: a[1] + m, y1: a[1] + a[3] - h - m,
+                 left: a[0], right: a[0] + a[2] }
+    }
+    // elastique au-dela d'une limite (UIScrollView : 1 - 1 / (d * 0,55 / dim + 1))
+    function pipRubber(v, lo, hi) {
+        const dim = 140, rb = function(d) { return (1 - 1 / (d * 0.55 / dim + 1)) * dim }
+        if (v < lo) return lo - rb(lo - v)
+        if (v > hi) return hi + rb(v - hi)
+        return v
+    }
+    function pipPress() {
+        const g = fenetre.geometry()
+        pipSX.snap(g[0]); pipSY.snap(g[1])               // attrape la fenetre en plein vol
+        pipGrab = fenetre.cursor(); pipStart = [g[0], g[1]]
+        pipSamples = []
+    }
+    function pipDrag() {
+        const c = fenetre.cursor(), g = fenetre.geometry(), b = pipBounds(g[2], g[3])
+        if (!pipDragging) { pipDragging = true; pipStashed = false }
+        const x = pipRubber(pipStart[0] + c[0] - pipGrab[0], b.left - g[2] + pipTab, b.right - pipTab)
+        const y = pipRubber(pipStart[1] + c[1] - pipGrab[1], b.y0, b.y1)
+        fenetre.moveTo(x, y)
+        const now = Date.now(), s = pipSamples.filter(function(p) { return now - p[0] < 100 })
+        s.push([now, x, y]); pipSamples = s
+    }
+    function pipRelease() {
+        pipDragging = false
+        const g = fenetre.geometry(), w = g[2], h = g[3], b = pipBounds(w, h), s = pipSamples
+        let vx = 0, vy = 0
+        if (s.length > 1 && s[s.length - 1][0] - s[0][0] > 8) {
+            const dt = (s[s.length - 1][0] - s[0][0]) / 1000
+            vx = (s[s.length - 1][1] - s[0][1]) / dt; vy = (s[s.length - 1][2] - s[0][2]) / dt
+        }
+        const k = 0.998 / (1 - 0.998) / 1000                // ou la fenetre s'arreterait seule
+        const px = g[0] + vx * k, py = g[1] + vy * k
+        if (px + w / 2 < b.left) { pipGoStash(-1, py, vx, vy); return }
+        if (px + w / 2 > b.right) { pipGoStash(1, py, vx, vy); return }
+        let best = null, bd = 1e12
+        for (let i = 0; i < pipStepsLong; i++) {
+            const x = b.x0 + (b.x1 - b.x0) * i / (pipStepsLong - 1)
+            for (const y of [b.y0, b.y1]) {
+                const d = (x - px) * (x - px) + (y - py) * (y - py)
+                if (d < bd) { bd = d; best = [x, y] }
+            }
+        }
+        for (let j = 1; j < pipStepsShort - 1; j++) {
+            const y = b.y0 + (b.y1 - b.y0) * j / (pipStepsShort - 1)
+            for (const x of [b.x0, b.x1]) {
+                const d = (x - px) * (x - px) + (y - py) * (y - py)
+                if (d < bd) { bd = d; best = [x, y] }
+            }
+        }
+        pipStashed = false
+        pipSide = best[0] + w / 2 < (b.left + b.right) / 2 ? -1 : 1
+        pipFly(best[0], best[1], vx, vy)
+    }
+    function pipStepY(y, b) {                            // cran vertical le plus proche
+        const n = pipStepsShort - 1
+        return b.y0 + (b.y1 - b.y0) * Math.round(Math.max(0, Math.min(1, (y - b.y0) / Math.max(1, b.y1 - b.y0))) * n) / n
+    }
+    function pipGoStash(side, py, vx, vy) {
+        const g = fenetre.geometry(), b = pipBounds(g[2], g[3])
+        pipSide = side; pipStashed = true
+        pipFly(side < 0 ? b.left - g[2] + pipTab : b.right - pipTab, pipStepY(py, b), vx, vy)
+    }
+    function pipStash() {
+        const g = fenetre.geometry()
+        pipGoStash(pipSide, g[1], 0, 0)
+    }
+    function pipUnstash() {
+        const g = fenetre.geometry(), b = pipBounds(g[2], g[3])
+        pipStashed = false
+        pipFly(pipSide < 0 ? b.x0 : b.x1, pipStepY(g[1], b), 0, 0)
+    }
+    function pipFly(x, y, vx, vy) {
+        const g = fenetre.geometry()
+        pipSX.snap(g[0]); pipSY.snap(g[1])
+        pipSX.velocity = vx; pipSY.velocity = vy
+        pipSX.target = x; pipSY.target = y
+    }
+
+    // fenetre rangee : la languette (verre sur l'image floutee, chevron vers l'interieur)
+    Item {
+        id: stashVeil
+        anchors.fill: parent
+        visible: pv.pip && opacity > 0
+        Fade { target: stashVeil; on: pv.pip && pv.pipStashed }
+        // languette d'iOS : l'image tres floutee et assombrie, seul le chevron est net
+        MultiEffect {
+            anchors.fill: parent
+            source: stashVeil.visible ? backdrop : null
+            blurEnabled: true; blur: 1; blurMax: 64; blurMultiplier: 1
+            saturation: -0.1
+        }
+        Rectangle { anchors.fill: parent; color: "#66000000" }
+        Icon {
+            name: "chev"
+            width: 22; height: 22
+            rotation: pv.pipSide < 0 ? 180 : 0
+            x: pv.pipSide < 0 ? parent.width - pv.pipTab + (pv.pipTab - width) / 2 : (pv.pipTab - width) / 2
+            anchors.verticalCenter: parent.verticalCenter
+        }
+    }
+
     // ---------- image dans l'image : commandes reduites ----------
     Item {
         id: pipLayer
         anchors.fill: parent
         visible: pv.pip
-        enabled: pv.uiShown && !pv.morphing
+        enabled: pv.uiShown && !pv.morphing && !pv.pipStashed && !pv.pipDragging
         Fade {
-            target: pipLayer; on: pv.uiShown && !pv.morphing
+            target: pipLayer; on: pv.uiShown && !pv.morphing && !pv.pipStashed && !pv.pipDragging
             durationFor: function(on) { return on ? Motion.controlsIn : pv.morphing ? Motion.press : Motion.controlsOut }
         }
         Glass {
@@ -807,6 +936,28 @@ Item {
             anchors.margins: 10
             width: 48; height: 48
             IconButton { x: 4; y: 4; glass: pipExit; icon: "pipexit"; accessibleName: "Revenir à la fenêtre"; onClicked: pv.togglePip() }
+        }
+        // fermer (en haut a gauche, comme l'image dans l'image de macOS) : la position est gardee pour reprendre
+        Glass {
+            id: pipClose
+            backdrop: backdrop
+            active: pv.pip && pipLayer.opacity > 0
+            anchors.left: parent.left; anchors.top: parent.top
+            anchors.margins: 10
+            width: 48; height: 48
+            IconButton { x: 4; y: 4; glass: pipClose; icon: "close"; accessibleName: "Fermer"; onClicked: fenetre.close() }
+        }
+        // ranger contre le bord le plus proche (meme geste que lancer la fenetre hors de l'ecran)
+        Glass {
+            id: pipTuck
+            backdrop: backdrop
+            active: pv.pip && pipLayer.opacity > 0
+            anchors.verticalCenter: parent.verticalCenter
+            x: pv.pipSide < 0 ? 10 : parent.width - width - 10
+            width: 40; height: 48
+            IconButton { x: 0; y: 4; width: 40; glass: pipTuck; icon: "chev"; iconSize: 20
+                         rotation: pv.pipSide < 0 ? 0 : 180
+                         accessibleName: "Ranger sur le côté"; onClicked: pv.pipStash() }
         }
         Rectangle {
             anchors.left: parent.left; anchors.bottom: parent.bottom

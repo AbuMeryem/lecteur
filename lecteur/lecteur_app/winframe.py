@@ -159,6 +159,47 @@ class FramelessView(QQuickView):
         w = mi.rcWork
         return r.left <= w.left + 2 and r.top <= w.top + 2 and r.right >= w.right - 2 and r.bottom >= w.bottom - 2
 
+    def clip_to_monitor(self):
+        """Image dans l'image rangee contre un bord : la fenetre deborde de son ecran. On ne montre que la
+        partie qui reste sur CET ecran (sinon elle apparaitrait sur l'ecran voisin), coins arrondis cote ecran."""
+        if os.name != "nt" or self.native_frame:
+            return
+        try:
+            hwnd = int(self.winId())
+            r = wintypes.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(r))
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if not user32.GetMonitorInfoW(user32.MonitorFromWindow(hwnd, 2), ctypes.byref(mi)):
+                return
+            m = mi.rcMonitor
+            inside = r.left >= m.left and r.right <= m.right and r.top >= m.top and r.bottom <= m.bottom
+            if inside:
+                if getattr(self, "_clipped", False):
+                    user32.SetWindowRgn(hwnd, None, True)
+                    self._clipped = False
+                return
+            l, t = max(r.left, m.left) - r.left, max(r.top, m.top) - r.top
+            rr, b = min(r.right, m.right) - r.left, min(r.bottom, m.bottom) - r.top
+            dpi = user32.GetDpiForWindow(hwnd) if hasattr(user32, "GetDpiForWindow") else 96
+            d = max(2, round(16 * dpi / 96))                                    # diametre = 2 x rayon 8 px
+            # coins arrondis seulement du cote interieur : le rectangle s'etend au-dela du bord de l'ecran
+            ext_l = d if r.left < m.left else 0
+            ext_r = d if r.right > m.right else 0
+            rgn = ctypes.windll.gdi32.CreateRoundRectRgn(max(0, l) - ext_l, t, rr + 1 + ext_r, b + 1, d, d)
+            user32.SetWindowRgn(hwnd, rgn, True)                                # Windows garde la region
+            self._clipped = True
+        except Exception as e:
+            self.errors.append("clip:" + repr(e))
+
+    def unclip(self):
+        if os.name == "nt" and getattr(self, "_clipped", False):
+            try:
+                user32.SetWindowRgn(int(self.winId()), None, True)
+            except Exception:
+                pass
+            self._clipped = False
+
     def set_topmost(self, on):
         if os.name != "nt":
             return
@@ -327,13 +368,14 @@ class WindowControl(QObject):
             h = int(round(w / a))
             if h > 360:
                 h, w = 360, int(round(360 * a))
-            margin = 24
+            margin = 16                                  # = cran du coin (PlayerView.pipMargin)
             self._pip = True
             self.changed.emit()
             v.setMinimumSize(QSize(240, 135))
             v.setGeometry(QRect(scr.right() - w - margin + 1, scr.bottom() - h - margin + 1, w, h))
             v.set_topmost(True)
         else:
+            v.unclip()
             v.set_topmost(False)
             self._pip = False
             self.changed.emit()
@@ -343,6 +385,37 @@ class WindowControl(QObject):
                 v.setGeometry(geo)
                 if mx:
                     v.showMaximized()
+
+    # ---------- image dans l'image : deplacement pilote par QML (crans le long des bords, ressort) ----------
+    @Slot(result="QVariantList")
+    def workArea(self):
+        """Zone de travail de l'ecran de la fenetre (x, y, largeur, hauteur), en pixels logiques."""
+        if self.view is None:
+            return [0, 0, 1920, 1032]
+        g = self.view.screen().availableGeometry()
+        return [g.x(), g.y(), g.width(), g.height()]
+
+    @Slot(result="QVariantList")
+    def geometry(self):
+        if self.view is None:
+            return [0, 0, 480, 270]
+        g = self.view.geometry()
+        return [g.x(), g.y(), g.width(), g.height()]
+
+    @Slot(result="QVariantList")
+    def cursor(self):
+        if getattr(self, "fake_cursor", None) is not None:      # essais automatiques uniquement
+            return list(self.fake_cursor)
+        from PySide6.QtGui import QCursor
+        p = QCursor.pos()
+        return [p.x(), p.y()]
+
+    @Slot(float, float)
+    def moveTo(self, x, y):
+        if self.view is None:
+            return
+        self.view.setPosition(int(round(x)), int(round(y)))
+        self.view.clip_to_monitor()
 
     @Slot()
     def activate(self):
