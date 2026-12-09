@@ -1,0 +1,887 @@
+"""Le lecteur : pilote libVLC depuis le thread GUI et expose son etat a QML (objet `player`)."""
+import os
+import re
+import sys
+import time
+
+from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
+
+from . import audiosession, hdr, jobs, langues, subtitles, titres, tracks
+from .library import is_finished
+from .video import VideoBridge
+
+# --sub-language=none : VLC ne choisit JAMAIS seul une piste de sous-titres (sinon il prend la piste "default"
+# du fichier, ex. "FR Forced", et l'incruste dans l'image en plus de notre texte). Le choix vient de _apply_defaults.
+VLC_ARGS = ["--ignore-config", "--no-video-title-show", "--no-osd", "--no-sub-autodetect-file", "--no-snapshot-preview",
+            "--no-media-library", "--quiet", "--no-lua", "--avcodec-hw=any", "--sub-language=none"]
+
+
+def _dec(b):
+    return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
+
+
+class Player(QObject):
+    stateChanged = Signal()
+    timeChanged = Signal()
+    mediaChanged = Signal()
+    tracksChanged = Signal()
+    volumeChanged = Signal()
+    optionsChanged = Signal()
+    subtitleTextChanged = Signal()
+    videoChanged = Signal()
+    errorChanged = Signal()
+    resumed = Signal(int)            # reprise automatique appliquee (ms)
+    notice = Signal(str)             # message court pour l'OSD
+    _extracted = Signal(dict)        # thread ffmpeg -> GUI
+    _probed = Signal(list)
+    _hdr_found = Signal(str, str, str, str)
+
+    def __init__(self, vlc, vlc_dir, library, settings, thumbs, mute_output=False):
+        super().__init__()
+        self.vlc = vlc
+        self.library = library
+        self.settings = settings
+        self.thumbs = thumbs
+        self.mute_output = mute_output
+        # Essais muets : sortie audio factice. Ne JAMAIS baisser le volume a 0 pour se taire :
+        # VLC regle le volume de la session Windows, que Windows memorise pour Lecteur.exe.
+        self.inst = vlc.Instance(*(VLC_ARGS + (["--aout=dummy"] if mute_output else [])))
+        self.mp = self.inst.media_player_new()
+        self.bridge = VideoBridge(vlc_dir)
+        self.bridge.install(self.mp)
+        self.lib = self.bridge.lib
+        self.bridge.source_size = self._source_size
+        self.bridge.codedSizeChanged.connect(lambda *_: self.videoChanged.emit())   # format de sortie choisi
+        self.media = None
+        self._path = ""
+        self._title = ""
+        self._state = "idle"           # idle, opening, playing, paused, ended, error
+        self._time = 0
+        self._len = 0
+        self._seekable = True
+        self._vol = float(settings.get("volume", 0.8))
+        self._muted = bool(settings.get("muted", False))
+        self._rate = 1.0
+        self._loop = False
+        self._audio = []
+        self._audio_id = -1
+        self._subs = []
+        self._sub_key = "off"
+        self._sub_text = ""
+        self._sub_top = False
+        self._cues = None
+        self._ext = []                 # sous-titres externes texte : [{path, label, detail}]
+        self._embedded_spu = None      # ids VLC des pistes integrees (avant ajout de fichiers)
+        self._spu_info = {}            # id VLC -> {codec, ordinal, text}
+        self._extracted_files = {}     # ordinal -> srt
+        self._ff_subs = None           # codecs des flux sous-titres selon ffmpeg (ordre conteneur)
+        self._pending_ass = []
+        self._vw = self._vh = 0
+        self._sar = 1.0
+        self._fps = 0.0
+        self._chapters = []
+        self._error = ""
+        self._scans = 0
+        self._resume_to = 0
+        self._last_save = 0.0
+        self._t_opened = 0.0
+        self.first_frame_ms = None
+        self._extracted.connect(self._on_extracted)
+        self._probed.connect(self._on_probed)
+        self._hdr_lut = ""
+        self._hdr_found.connect(self._on_hdr)
+        self.timer = QTimer(self)
+        self.timer.setInterval(40)
+        self.timer.timeout.connect(self._poll)
+        self.timer.start()
+
+    # ------------------------------------------------------------------ proprietes
+    @Property(bool, constant=True)
+    def available(self):
+        return True
+
+    @Property(str, constant=True)
+    def missingReason(self):
+        return ""
+
+    @Property(str, notify=mediaChanged)
+    def source(self):
+        return self._path
+
+    @Property(str, notify=mediaChanged)
+    def title(self):
+        return self._title
+
+    @Property(bool, notify=mediaChanged)
+    def hasMedia(self):
+        return bool(self._path)
+
+    @Property(str, notify=stateChanged)
+    def state(self):
+        return self._state
+
+    @Property(bool, notify=stateChanged)
+    def playing(self):
+        return self._state in ("playing", "opening")
+
+    @Property(int, notify=timeChanged)
+    def time(self):
+        return self._time
+
+    @Property(int, notify=timeChanged)
+    def duration(self):
+        return self._len
+
+    @Property(bool, notify=timeChanged)
+    def seekable(self):
+        return self._seekable
+
+    @Property(float, notify=volumeChanged)
+    def volume(self):
+        return self._vol
+
+    @Property(bool, notify=volumeChanged)
+    def muted(self):
+        return self._muted
+
+    @Property(float, notify=optionsChanged)
+    def rate(self):
+        return self._rate
+
+    @Property(bool, notify=optionsChanged)
+    def loop(self):
+        return self._loop
+
+    @Property("QVariantList", notify=tracksChanged)
+    def audioTracks(self):
+        return self._audio
+
+    @Property(int, notify=tracksChanged)
+    def audioTrack(self):
+        return self._audio_id
+
+    @Property("QVariantList", notify=tracksChanged)
+    def subtitleTracks(self):
+        return self._subs
+
+    @Property(str, notify=tracksChanged)
+    def subtitleTrack(self):
+        return self._sub_key
+
+    @Property(str, notify=subtitleTextChanged)
+    def subtitleText(self):
+        return self._sub_text
+
+    @Property(bool, notify=subtitleTextChanged)
+    def subtitleTop(self):
+        return self._sub_top
+
+    @Property(int, notify=videoChanged)
+    def videoWidth(self):
+        return self._vw
+
+    @Property(int, notify=videoChanged)
+    def videoHeight(self):
+        return self._vh
+
+    @Property(float, notify=videoChanged)
+    def aspect(self):
+        if self._vw and self._vh:
+            return self._vw * self._sar / self._vh
+        return 16 / 9
+
+    @Property("QVariantList", notify=tracksChanged)
+    def chapters(self):
+        return self._chapters
+
+    @Property(str, notify=errorChanged)
+    def error(self):
+        return self._error
+
+    # ------------------------------------------------------------------ ouverture
+    def _source_size(self):
+        """Taille de la piste video selon le demultiplexeur (appele depuis le fil de VLC, lecture seule)."""
+        try:
+            for t in tracks.media_tracks(self.lib, self.mp.get_media()):
+                if t["type"] == tracks.VIDEO and t.get("width") and t.get("height"):
+                    return t["width"], t["height"]
+        except Exception:
+            pass
+        return None
+
+    def _make_media(self, path, start_ms=0):
+        m = self.inst.media_new(path)
+        # Decodage materiel : libvlc_video_set_callbacks force « avcodec-hw=none » sur le lecteur (VLC 3,
+        # lib/media_player.c : les callbacks veulent des images en memoire). Une option du MEDIA passe devant
+        # (le decodeur herite d'abord de l'entree) : d3d11va decode, VLC recopie l'image en P010 (comme le
+        # « d3d11va-copy » de mpv). Mesure (_captures\fps\ab-*) : 4K HEVC 10 bits de ~3 a ~1 coeur, MAIS VLC livre
+        # alors ses images moins regulierement (3 a 14 images en retard / 10 s contre 0 a 2) et, rendu sur la
+        # carte Intel, 16 a 19 images sautees. La fluidite prime : logiciel par defaut, LECTEUR_DECODAGE=materiel
+        # pour l'essayer.
+        if os.environ.get("LECTEUR_DECODAGE") == "materiel":
+            m.add_option(":avcodec-hw=any")
+        if start_ms > 0:
+            m.add_option(f":start-time={start_ms / 1000:.3f}")
+        return m
+
+    @Slot(str)
+    def open(self, path):
+        self.bridge.frozen = False
+        if path.startswith("file:"):
+            path = QUrl(path).toLocalFile()
+        path = os.path.abspath(path)
+        if self._path:
+            self.saveProgress(snapshot=True)
+        self.bridge.clear()
+        self.mp.stop()
+        self.thumbs.cancel()
+        self._path = path
+        self.bridge.hdr = ""
+        self._hdr_lut = ""
+        self.bridge.set_color("", "")
+        self._title = titres.titre(path)
+        self._error = ""
+        self._time = 0
+        self._len = 0
+        self._audio, self._subs, self._ext, self._chapters = [], [], [], []
+        self._audio_id, self._sub_key = -1, "off"
+        self._embedded_spu = None
+        self._spu_info, self._extracted_files, self._ff_subs = {}, {}, None
+        self._pending_ass = []
+        self._cues = None
+        self._set_sub_text("", False)
+        self._vw = self._vh = 0
+        self._sar, self._fps = 1.0, 0.0
+        self._scans = 0
+        self._rate = 1.0
+        self.first_frame_ms = None
+        self._t_opened = time.perf_counter()
+        self.bridge.frames_in = 0
+        if not os.path.isfile(path):
+            self._state = "error"
+            self._error = "Fichier introuvable."
+            self.mediaChanged.emit()
+            self.stateChanged.emit()
+            self.errorChanged.emit()
+            return
+        self._resume_to = self.library.resume_position(path)
+        self.library.opened(path)
+        self.media = self._make_media(path, self._resume_to)
+        self.mp.set_media(self.media)
+        self.mp.set_rate(1.0)
+        self._state = "opening"
+        self._apply_volume()          # avant le 1er echantillon : jamais une fraction de seconde au mauvais volume
+        self.mp.play()
+        # sous-titres voisins : texte dessine par nous, ASS confie a VLC (rendu fidele du style)
+        for sp in subtitles.neighbours(path):
+            if self._ass_complex(sp):
+                self._pending_ass.append(sp)
+            else:
+                self._add_ext(sp, select=False)
+        jobs.background(self._probe, path)
+        self.mediaChanged.emit()
+        self.stateChanged.emit()
+        self.timeChanged.emit()
+        self.tracksChanged.emit()
+        self.errorChanged.emit()
+        self.videoChanged.emit()
+        self.optionsChanged.emit()
+
+    def _probe(self, path):
+        streams, dur, transfer, matrix = jobs.probe_streams(path)
+        lut = ""
+        if transfer:
+            try:
+                lut = hdr.lut_path(transfer)          # table 3D (calculee une fois, puis en cache)
+            except Exception as e:
+                print("hdr:", repr(e), file=sys.stderr)
+        if path == self._path:
+            self._hdr_found.emit(path, transfer, lut, matrix)
+            self._probed.emit([s for s in streams if s[1] == "Subtitle"])
+
+    @Slot(str, str, str, str)
+    def _on_hdr(self, path, transfer, lut, matrix=""):
+        if path != self._path:
+            return
+        self.bridge.set_color(matrix, transfer)
+        self.bridge.hdr = transfer if lut else ""
+        self._hdr_lut = QUrl.fromLocalFile(lut).toString() if lut else ""
+        self.videoChanged.emit()
+
+    @Property(str, notify=videoChanged)
+    def hdrLut(self):
+        """Table de conversion HDR -> SDR (url) si la video est en PQ/HLG, sinon vide."""
+        return self._hdr_lut
+
+    @Property("QVariantList", notify=videoChanged)
+    def yuvFix(self):
+        """Correction a ajouter apres la conversion YUV->RGB de Qt pour le P010 (video 10 bits) : Qt y applique
+        les decalages des donnees 8 bits (centre chroma 128/255 au lieu de 32768/65535, noir 16/255 au lieu de
+        4096/65535). Mesure : derive vert/magenta de 1 a 4/255 sans correction (tools/qualite_p010.py).
+        [gain, decalage R, G, B] ; [] si rien a corriger."""
+        return self.bridge.yuv_fix()
+
+    @Slot(list)
+    def _on_probed(self, subs):
+        self._ff_subs = [s[3] for s in subs]
+        self._map_spu()
+
+    # ------------------------------------------------------------------ boucle d'etat
+    def _poll(self):
+        if not self._path or self._state == "error":
+            return
+        st = str(self.mp.get_state()).split(".")[-1]
+        old = self._state
+        if st in ("Playing",):
+            self._state = "playing"
+        elif st == "Paused":
+            self._state = "paused"
+        elif st in ("Opening", "Buffering"):
+            self._state = "opening" if old in ("opening", "idle") else old
+        elif st == "Ended":
+            self._on_end()
+        elif st == "Error":
+            self._state = "error"
+            self._error = "Ce fichier ne peut pas être lu."
+            self.errorChanged.emit()
+        if self._state != old:
+            if self._state == "playing" and old == "opening":
+                # la sortie audio peut naitre apres l'etat Playing : on reapplique jusqu'a ce qu'elle existe
+                self._apply_volume()
+                for ms in (250, 800, 2000):
+                    QTimer.singleShot(ms, self._apply_volume)
+                if not self.mute_output:
+                    QTimer.singleShot(400, self._check_session)
+            self.stateChanged.emit()
+        if self.first_frame_ms is None and self.bridge.frames_in > 0:
+            self.first_frame_ms = round((time.perf_counter() - self._t_opened) * 1000)
+        t, ln = self.mp.get_time(), self.mp.get_length()
+        changed = False
+        if ln > 0 and ln != self._len:
+            self._len = ln
+            self.library.opened(self._path, ln) if self._scans == 0 else None
+            if not self.thumbs.ready and self.thumbs.count == 0:
+                # au-dela du 1080p, l'apercu attend que la lecture soit installee (le decodage 4K a la priorite)
+                path = self._path
+
+                def go():
+                    if self._path == path and self.thumbs.count == 0 and not self.thumbs.ready:
+                        self.thumbs.start(path, ln)
+
+                def decide():
+                    heavy = self.bridge.w * self.bridge.h > 2_500_000
+                    QTimer.singleShot(6500 if heavy else 0, go)
+                QTimer.singleShot(1500, decide)
+            changed = True
+        if t >= 0 and t != self._time and self._state != "ended":
+            self._time = t
+            changed = True
+        sk = bool(self.mp.is_seekable())
+        if sk != self._seekable:
+            self._seekable = sk
+            changed = True
+        if changed:
+            self.timeChanged.emit()
+        if self._resume_to and self._state == "playing" and self._time > 0:
+            self.resumed.emit(self._resume_to)
+            self._resume_to = 0
+        # pistes : plusieurs passages (certaines apparaissent apres le demarrage)
+        if self._state in ("playing", "paused") and self._len > 0:
+            el = time.perf_counter() - self._t_opened
+            if (self._scans == 0) or (self._scans == 1 and el > 1.5) or (self._scans == 2 and el > 4.0):
+                self._scans += 1
+                self._scan_tracks()
+        if self._vw == 0 or self._scans:
+            vw, vh = self.mp.video_get_size(0) or (0, 0)
+            if vw and vh and (vw, vh) != (self._vw, self._vh):
+                self._vw, self._vh = vw, vh
+                self.bridge.crop_to_visible(vw, vh)
+                self.videoChanged.emit()
+        if self._cues is not None:
+            txt, top = self._cues.at(self._time)
+            self._set_sub_text(txt, top)
+        if self._state in ("playing", "paused"):
+            self._enforce_spu()
+        now = time.monotonic()
+        if self._state == "playing" and now - self._last_save > 10:
+            self._last_save = now
+            self.library.update(self._path, self._time, self._len, emit=False)
+
+    def _on_end(self):
+        if self._loop:
+            self.media = self._make_media(self._path)
+            self.mp.set_media(self.media)
+            self.mp.play()
+            self.mp.set_rate(self._rate)
+            self._state = "opening"
+            self._scans = 3
+            return
+        if self._state != "ended":
+            self._state = "ended"
+            self._time = self._len
+            self.library.update(self._path, self._len, self._len)
+            self.timeChanged.emit()
+
+    def _check_session(self):
+        """Session Windows de l'appli restee a 0 % (memorisee par Windows pour l'exe) : on la repare."""
+        if audiosession.repair(self._vol):
+            self._apply_volume()
+
+    def _apply_volume(self):
+        v = int(round(self._vol * 100))
+        self.mp.audio_set_volume(v)
+        self.mp.audio_set_mute(self._muted)
+
+    # ------------------------------------------------------------------ pistes
+    def _scan_tracks(self):
+        info = {}
+        try:
+            for t in tracks.media_tracks(self.lib, self.mp.get_media()):
+                info[t["id"]] = t
+                if t["type"] == tracks.VIDEO and t.get("sar"):
+                    if abs(t["sar"] - self._sar) > 1e-3 or t.get("fps", 0) != self._fps:
+                        self._sar, self._fps = t["sar"], t.get("fps", 0)
+                        self.videoChanged.emit()
+        except Exception as e:
+            print("pistes:", repr(e))
+        # audio
+        aud = []
+        n = 0
+        for tid, name in (self.mp.audio_get_track_description() or []):
+            if tid < 0:
+                continue
+            n += 1
+            t = info.get(tid, {})
+            lang = langues.autonym(t.get("language"))
+            title = t.get("description", "").strip()
+            if title and lang and title.lower() == lang.lower():
+                title = ""
+            label = lang or title or self._name_from_vlc(_dec(name)) or f"Piste {n}"
+            parts = [title if (title and lang) else "", langues.channels_label(t.get("channels", 0)),
+                     langues.AUDIO_CODECS.get(t.get("codec", ""), "")]
+            aud.append({"id": tid, "label": label, "detail": " · ".join(p for p in parts if p),
+                        "code": (t.get("language") or "").lower(),
+                        "raw": (t.get("description") or "") + " " + _dec(name)})
+        self._audio = aud
+        self._audio_id = self.mp.audio_get_track()
+        # sous-titres
+        spu = [(tid, _dec(name)) for tid, name in (self.mp.video_get_spu_description() or []) if tid >= 0]
+        if self._embedded_spu is None:
+            self._embedded_spu = {tid for tid, _ in spu}
+        ordinal = 0
+        self._spu_info = {}
+        for tid, name in sorted(spu):
+            t = info.get(tid, {})
+            codec = t.get("codec", "")
+            emb = tid in self._embedded_spu and codec not in ("c608", "c708")
+            self._spu_info[tid] = {"codec": codec, "ordinal": ordinal if emb else None,
+                                   "text": codec in langues.TEXT_SUB_FOURCC or codec == "ssa ",
+                                   "kind": "ass" if codec == "ssa " else "srt", "name": name, "info": t}
+            if emb:
+                ordinal += 1
+        self._map_spu()
+        self._chapters = []
+        try:
+            for c in self.mp.get_full_chapter_descriptions(-1) or []:
+                if c.time_offset > 0:
+                    self._chapters.append(int(c.time_offset))
+        except Exception:
+            pass
+        # selection initiale
+        if self._scans == 1:
+            self._apply_defaults()
+            for sp in self._pending_ass:
+                self.mp.add_slave(0, QUrl.fromLocalFile(sp).toString(), False)
+            self._pending_ass = []
+            self._start_extraction()
+        self._rebuild_subs()
+
+    # ------------------------------------------------------------------ choix par defaut
+    # Regle du fondateur : version originale + sous-titres francais complets (jamais les "forces").
+    _FR = re.compile(r"\b(fr|fre|fra|vf|vff|vfq|vfi|vf2|fran[cç]ais|french|truefrench)\b", re.I)
+    _VO = re.compile(r"\b(vo|vost|vostfr|original|originale)\b", re.I)
+    _SKIP_AUDIO = re.compile(r"comment|descri|audiodesc|\bad\b", re.I)
+    _FORCED = re.compile(r"forc", re.I)
+    _FULL = re.compile(r"full|complet|int[eé]gral", re.I)
+    _SDH = re.compile(r"sdh|malentend|\bcc\b|\bhi\b", re.I)
+
+    def _is_fr(self, code, text):
+        return code in ("fr", "fre", "fra") or bool(self._FR.search(text or ""))
+
+    def _apply_defaults(self):
+        audio = None
+        for a in self._audio:
+            txt = a.get("raw", "") + " " + a["label"]
+            if self._SKIP_AUDIO.search(txt):
+                continue
+            if self._VO.search(txt):
+                audio = a
+                break
+            if audio is None and not self._is_fr(a.get("code", ""), txt):
+                audio = a
+        if audio is not None and audio["id"] != self._audio_id:
+            self.selectAudio(audio["id"])
+        cur = next((a for a in self._audio if a["id"] == self._audio_id), None)
+        audio_fr = (cur is not None and not self._VO.search(cur.get("raw", ""))
+                    and self._is_fr(cur.get("code", ""), cur.get("raw", "") + " " + cur["label"]))
+        full, forced = [], []
+        for tid, v in self._spu_info.items():
+            t = v.get("info") or {}
+            txt = (t.get("description") or "") + " " + (v.get("name") or "")
+            if not self._is_fr((t.get("language") or "").lower(), txt):
+                continue
+            if self._FORCED.search(txt):
+                forced.append(tid)
+            else:
+                score = (2 if self._FULL.search(txt) else 0) - (1 if self._SDH.search(txt) else 0)
+                full.append((score, -tid, tid))
+        ext_fr = next((i for i, e in enumerate(self._ext) if e.get("lang") == "fr"), None)
+        if audio_fr:
+            # film en francais : seulement les sous-titres forces (passages en langue etrangere)
+            if forced:
+                self._select_vlc(min(forced), quiet=True)
+            else:
+                self.selectSubtitle("off")
+        elif full:
+            self._select_vlc(max(full)[2], quiet=True)
+        elif ext_fr is not None:
+            self.selectSubtitle(f"ext:{ext_fr}")
+        elif self._ext:
+            self.selectSubtitle("ext:0")
+        else:
+            self.selectSubtitle("off")
+        # journal (stderr = journal.txt dans l'exe) : une ligne par ouverture, pour comprendre un choix conteste
+        print(f"pistes par defaut : audio {self._audio_id}, sous-titres {self._sub_key}", file=sys.stderr, flush=True)
+
+    @staticmethod
+    def _name_from_vlc(name):
+        # "Piste 1 - [Français]" -> "Français"
+        if "[" in name and name.endswith("]"):
+            return name[name.rfind("[") + 1:-1]
+        return name
+
+    def _map_spu(self):
+        """Verifie que l'ordre des pistes texte VLC correspond a celui de ffmpeg (sinon pas d'extraction)."""
+        if self._ff_subs is None or not self._spu_info:
+            return
+        n_emb = sum(1 for v in self._spu_info.values() if v["ordinal"] is not None)
+        if n_emb != len(self._ff_subs):
+            for v in self._spu_info.values():
+                v["ordinal"] = None
+            return
+        for v in self._spu_info.values():
+            o = v["ordinal"]
+            if o is not None and v["text"] and self._ff_subs[o] not in subtitles.TEXT_CODECS_FF | {"ass", "ssa"}:
+                v["text"] = False
+        self._start_extraction()
+
+    def _start_extraction(self):
+        if self._ff_subs is None or not self._spu_info or getattr(self, "_extract_started", None) == self._path:
+            return
+        ords = [(v["ordinal"], v["kind"]) for v in self._spu_info.values() if v["text"] and v["ordinal"] is not None]
+        if not ords:
+            return
+        self._extract_started = self._path
+        path = self._path
+        subtitles.extract_text_tracks(path, ords, lambda res: self._extracted.emit({"path": path, "files": res}))
+
+    @Slot(dict)
+    def _on_extracted(self, d):
+        if d.get("path") != self._path:
+            return
+        for o, f in d.get("files", {}).items():
+            if f.endswith(".ass"):
+                try:
+                    if subtitles.ass_is_complex(subtitles.read_text(f)):
+                        continue      # mise en page ASS : on laisse VLC (libass) la rendre fidelement
+                except Exception:
+                    continue
+            self._extracted_files[o] = f
+        if self._sub_key.startswith("vlc:"):
+            self._select_vlc(int(self._sub_key[4:]), quiet=True)
+
+    def _rebuild_subs(self):
+        out = [{"key": "off", "label": "Désactivés", "detail": ""}]
+        n = 0
+        for tid, v in sorted(self._spu_info.items()):
+            n += 1
+            t = v["info"]
+            lang = langues.autonym(t.get("language"))
+            title = (t.get("description") or "").strip()
+            if title and lang and title.lower() == lang.lower():
+                title = ""
+            if not t:   # fichier ajoute (pas d'info de media) : nom du fichier
+                label = self._name_from_vlc(v["name"])
+            else:
+                label = lang or title or self._name_from_vlc(v["name"]) or f"Piste {n}"
+            codec = langues.SUB_CODECS.get(v["codec"], "")
+            parts = langues.sub_detail(title if lang else "", codec)
+            out.append({"key": f"vlc:{tid}", "label": label, "detail": " · ".join(p for p in parts if p)})
+        for i, e in enumerate(self._ext):
+            out.append({"key": f"ext:{i}", "label": e["label"], "detail": e["detail"]})
+        self._subs = out
+        self.tracksChanged.emit()
+
+    @staticmethod
+    def _ass_complex(path):
+        if os.path.splitext(path)[1].lower() not in (".ass", ".ssa"):
+            return False
+        try:
+            return subtitles.ass_is_complex(subtitles.read_text(path))
+        except Exception:
+            return True
+
+    def _add_ext(self, path, select=True):
+        ext = os.path.splitext(path)[1].lower()
+        lang = subtitles.guess_lang(path, self._path)
+        name = langues.autonym(lang) if lang else None
+        label = name or os.path.splitext(os.path.basename(path))[0]
+        detail = {".srt": "SRT", ".vtt": "WebVTT"}.get(ext, ext[1:].upper())
+        self._ext.append({"path": path, "label": label, "detail": f"{detail} · fichier" if name else detail,
+                          "lang": langues.iso1(lang) if lang else None})
+        if select:
+            self.selectSubtitle(f"ext:{len(self._ext) - 1}")
+        else:
+            self._rebuild_subs()
+
+    def _wanted_spu(self):
+        """Piste que VLC doit incruster : uniquement celle choisie quand NOTRE texte ne la dessine pas
+        (sous-titres image, ASS mis en page, ou texte dont l'extraction n'est pas encore prete)."""
+        if self._cues is None and self._sub_key.startswith("vlc:"):
+            return int(self._sub_key[4:])
+        return -1
+
+    def _enforce_spu(self):
+        """Une seule source : si VLC incruste autre chose que la piste voulue (nouveau media apres boucle ou
+        redemarrage, reselection interne), on le remet d'aplomb."""
+        want = self._wanted_spu()
+        if self.mp.video_get_spu() != want and (want == -1 or want in self._spu_info):
+            self.mp.video_set_spu(want)
+
+    def _set_sub_text(self, txt, top):
+        if txt != self._sub_text or top != self._sub_top:
+            self._sub_text, self._sub_top = txt, top
+            self.subtitleTextChanged.emit()
+
+    def _select_vlc(self, tid, quiet=False):
+        v = self._spu_info.get(tid)
+        srt = None
+        if v and v["text"] and v["ordinal"] is not None:
+            srt = self._extracted_files.get(v["ordinal"])
+        if srt:
+            try:
+                self._cues = subtitles.Cues(subtitles.load(srt))
+                self.mp.video_set_spu(-1)
+            except Exception:
+                self._cues = None
+                self.mp.video_set_spu(tid)
+        else:
+            self._cues = None
+            self._set_sub_text("", False)
+            self.mp.video_set_spu(tid)
+        self._sub_key = f"vlc:{tid}"
+        if self._cues is not None:
+            txt, top = self._cues.at(self._time)
+            self._set_sub_text(txt, top)
+        if not quiet:
+            self.tracksChanged.emit()
+
+    @Slot(str)
+    def selectSubtitle(self, key):
+        if key == "off":
+            self._cues = None
+            self._set_sub_text("", False)
+            self.mp.video_set_spu(-1)
+            self._sub_key = "off"
+        elif key.startswith("vlc:"):
+            self._select_vlc(int(key[4:]), quiet=True)
+        elif key.startswith("ext:"):
+            i = int(key[4:])
+            if 0 <= i < len(self._ext):
+                try:
+                    self._cues = subtitles.Cues(subtitles.load(self._ext[i]["path"]))
+                except Exception:
+                    self._cues = None
+                    self.notice.emit("Sous-titres illisibles")
+                    return
+                self.mp.video_set_spu(-1)
+                self._sub_key = key
+                txt, top = self._cues.at(self._time)
+                self._set_sub_text(txt, top)
+        self._rebuild_subs()
+
+    @Slot(str)
+    def addSubtitle(self, path):
+        if path.startswith("file:"):
+            path = QUrl(path).toLocalFile()
+        if self._ass_complex(path):
+            before = {tid for tid, _ in (self.mp.video_get_spu_description() or [])}
+            self.mp.add_slave(0, QUrl.fromLocalFile(path).toString(), True)
+
+            def later(tries=[0]):
+                now = {tid for tid, _ in (self.mp.video_get_spu_description() or [])}
+                new = sorted(now - before)
+                if new:
+                    self._scan_tracks()
+                    self._select_vlc(new[-1])
+                    self._rebuild_subs()
+                elif tries[0] < 20:
+                    tries[0] += 1
+                    QTimer.singleShot(150, later)
+            QTimer.singleShot(150, later)
+        else:
+            self._add_ext(path, select=True)
+
+    @Slot(int)
+    def selectAudio(self, tid):
+        if self.mp.audio_set_track(tid) == 0:
+            self._audio_id = tid
+            self.tracksChanged.emit()
+
+    # ------------------------------------------------------------------ commandes
+    @Slot()
+    def togglePause(self):
+        if self._state == "ended":
+            self.restart()
+        elif self._state == "playing":
+            self.mp.set_pause(1)
+            self._state = "paused"
+            self.stateChanged.emit()
+            self.saveProgress(snapshot=False)
+        elif self._state in ("paused", "opening", "idle"):
+            self.bridge.frozen = False
+            self.mp.set_pause(0)
+            if self._state == "paused":
+                self._state = "playing"
+                self.stateChanged.emit()
+
+    @Slot(bool)
+    def freezeVideo(self, on):
+        """Fige l'image affichee (sortie vers l'accueil) : VLC peut encore livrer une ou deux images apres la
+        pause ; la vignette et l'image qui se pose dessus doivent etre la meme."""
+        self.bridge.frozen = bool(on)
+
+    @Slot()
+    def play(self):
+        if self._state in ("paused", "ended"):
+            self.togglePause()
+
+    @Slot()
+    def pause(self):
+        if self._state == "playing":
+            self.togglePause()
+
+    @Slot()
+    def restart(self):
+        if not self._path:
+            return
+        if self._state == "ended":
+            self.media = self._make_media(self._path)
+            self.mp.set_media(self.media)
+            self.mp.play()
+            self.mp.set_rate(self._rate)
+            self._state = "opening"
+            self._scans = 3
+            self._time = 0
+            self.stateChanged.emit()
+            self.timeChanged.emit()
+            return
+        self.seek(0)
+        if self._state == "paused":
+            self.togglePause()
+
+    @Slot(float)
+    def seek(self, ms):
+        if not self._path or self._len <= 0:
+            return
+        ms = int(max(0, min(self._len - 250, ms)))
+        if self._state == "ended":
+            self.media = self._make_media(self._path, ms)
+            self.mp.set_media(self.media)
+            self.mp.play()
+            self._state = "opening"
+            self._scans = 3
+            self.stateChanged.emit()
+        else:
+            self.mp.set_time(ms)
+        self._time = ms
+        self.timeChanged.emit()
+        if self._cues is not None:
+            txt, top = self._cues.at(ms)
+            self._set_sub_text(txt, top)
+
+    @Slot(float)
+    def seekBy(self, delta):
+        self.seek(self._time + delta)
+
+    @Slot(float)
+    def setVolume(self, v):
+        v = max(0.0, min(2.0, round(v * 100) / 100))      # jusqu'a 200 %, comme VLC (09/12)
+        self._vol = v
+        if self._muted and v > 0:
+            self._muted = False
+        self._apply_volume()
+        self.settings.set("volume", v)
+        self.settings.set("muted", self._muted)
+        self.volumeChanged.emit()
+
+    @Slot()
+    def toggleMute(self):
+        self._muted = not self._muted
+        self._apply_volume()
+        self.settings.set("muted", self._muted)
+        self.volumeChanged.emit()
+
+    @Slot(float)
+    def setRate(self, r):
+        self._rate = r
+        self.mp.set_rate(r)
+        self.optionsChanged.emit()
+
+    @Slot(bool)
+    def setLoop(self, on):
+        self._loop = on
+        self.optionsChanged.emit()
+
+    # ------------------------------------------------------------------ sauvegarde
+    @Slot(bool)
+    def saveProgress(self, snapshot=True):
+        if not self._path or self._state == "error":
+            return
+        if os.environ.get("LECTEUR_STATS"):          # essais : images decodees / affichees / perdues
+            try:
+                import json
+                with open(os.environ["LECTEUR_STATS"], "w", encoding="utf-8") as f:
+                    json.dump({"vlc": self.stats(), "recues": self.bridge.frames_in, "vues": self.bridge.frames_sink,
+                               "position": self._time, "sortie": [self.bridge.w, self.bridge.h]}, f)
+            except Exception:
+                pass
+        thumb = None
+        if snapshot and not is_finished(self._time, self._len):
+            img = self.bridge.snapshot(640)
+            if img is not None:
+                thumb = self.library.thumb_path(self._path)
+                if not img.save(thumb, "JPG", 85):
+                    thumb = None
+        self.library.update(self._path, self._time, self._len, thumb=thumb,
+                            trim=self.bridge.last_trim if thumb else None)
+
+    def stats(self):
+        s = self.vlc.MediaStats()
+        m = self.mp.get_media()
+        if m is not None and m.get_stats(s):
+            return {"decoded_video": s.decoded_video, "displayed": s.displayed_pictures, "lost": s.lost_pictures,
+                    "audio_played": s.played_abuffers, "audio_lost": s.lost_abuffers}
+        return {}
+
+    def shutdown(self):
+        try:
+            self.saveProgress(snapshot=True)
+        except Exception:
+            pass
+        self.timer.stop()
+        self.thumbs.cancel()
+        self.bridge.shutdown()
+        self.mp.stop()
+        self.mp.release()
+        self.inst.release()

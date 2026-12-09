@@ -1,0 +1,20 @@
+module Lecteur
+singleton Motion 1.0 Motion.qml
+singleton Theme 1.0 Theme.qml
+Icon 1.0 Icon.qml
+IconButton 1.0 IconButton.qml
+Glass 1.0 Glass.qml
+Bubble 1.0 Bubble.qml
+RoundImage 1.0 RoundImage.qml
+Timeline 1.0 Timeline.qml
+MenuOption 1.0 MenuOption.qml
+PlayerView 1.0 PlayerView.qml
+HomeView 1.0 HomeView.qml
+WindowButtons 1.0 WindowButtons.qml
+Label 1.0 Label.qml
+HdrEffect 1.0 HdrEffect.qml
+VideoEffect 1.0 VideoEffect.qml
+SpringValue 1.0 SpringValue.qml
+PressScale 1.0 PressScale.qml
+Reveal 1.0 Reveal.qml
+Fade 1.0 Fade.qml

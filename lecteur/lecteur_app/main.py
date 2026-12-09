@@ -1,0 +1,227 @@
+"""Point d'entree de Lecteur."""
+import argparse
+import os
+import sys
+
+from . import paths
+
+
+def parse_args(argv):
+    ap = argparse.ArgumentParser(prog="Lecteur", add_help=True)
+    ap.add_argument("fichier", nargs="?", help="video a ouvrir")
+    ap.add_argument("--cadre-natif", action="store_true", help="barre de titre Windows (sombre) au lieu du cadre integre")
+    ap.add_argument("--selftest", metavar="DOSSIER", help="scenario de test sans ecran (QT_QPA_PLATFORM=offscreen)")
+    ap.add_argument("--scenario", default="complet")
+    ap.add_argument("--taille", default="1440x810")
+    ap.add_argument("--dpr", type=float, default=1.0)
+    ap.add_argument("--media", action="append", default=[])
+    return ap.parse_args(argv)
+
+
+def load_fonts():
+    from PySide6.QtGui import QFontDatabase
+    fams = set()
+    for f in ("InstrumentSans-VF.ttf", "InstrumentSans-Italic-VF.ttf", "Inter-VF.ttf"):
+        fid = QFontDatabase.addApplicationFont(os.path.join(paths.FONTS, f))
+        if fid >= 0:
+            fams.update(QFontDatabase.applicationFontFamilies(fid))
+    return fams
+
+
+def build_context(headless):
+    """Cree les objets exposes a QML. Renvoie un dict."""
+    from .library import Library, Settings
+    from .sysprefs import SysPrefs
+    from .thumbs import Thumbs
+    from . import vlcfind
+    settings = Settings()
+    library = Library()
+    thumbs = Thumbs()
+    prefs = SysPrefs()
+    vlc, info = vlcfind.load()
+    if vlc is None:
+        from .noplayer import NoBridge, NoPlayer
+        player, bridge = NoPlayer(info), NoBridge()
+    else:
+        from .player import Player
+        # essais : sortie audio factice, sauf LECTEUR_SON_REEL=1 (essais de la session Windows, avec "muted" dans les reglages)
+        mute = (headless and os.environ.get("LECTEUR_SON_REEL") != "1") or os.environ.get("LECTEUR_MUET") == "1"
+        player = Player(vlc, info, library, settings, thumbs, mute_output=mute)
+        bridge = player.bridge
+    return {"settings": settings, "library": library, "thumbs": thumbs, "prefs": prefs, "player": player,
+            "videoBridge": bridge}
+
+
+def setup_engine(engine, ctx, fenetre):
+    engine.addImportPath(paths.QML_DIR)
+    rc = engine.rootContext()
+    for k in ("player", "videoBridge", "library", "thumbs", "prefs"):
+        rc.setContextProperty(k, ctx[k])
+    rc.setContextProperty("fenetre", fenetre)
+
+
+def call(root, name, *args):
+    from PySide6.QtCore import QMetaObject, Q_ARG
+    QMetaObject.invokeMethod(root, name, *[Q_ARG("QVariant", a) for a in args])
+
+
+def _frame_meter(view, app):
+    """Essais uniquement (LECTEUR_MESURE_IMAGES=<fichier>) : instant de chaque image presentee (frameSwapped,
+    fil de rendu, horloge murale en ns) ecrit toutes les 250 ms, pour mesurer les intervalles entre images
+    pendant les animations. L'appli peut etre arretee net (bureau d'essai) : rien n'attend la fermeture."""
+    path = os.environ.get("LECTEUR_MESURE_IMAGES")
+    if not path:
+        return None
+    import time
+    from PySide6.QtCore import Qt as _Qt, QTimer
+    buf = []
+    out = open(path, "a", encoding="ascii", buffering=1)
+
+    def on_swap():
+        buf.append(time.time_ns())
+
+    def flush():
+        if buf:
+            chunk = buf[:]
+            del buf[:len(chunk)]
+            out.write("\n".join(str(t) for t in chunk) + "\n")
+    view.frameSwapped.connect(on_swap, _Qt.ConnectionType.DirectConnection)
+    t = QTimer(app)
+    t.setInterval(250)
+    t.timeout.connect(flush)
+    t.start()
+    return t
+
+
+def main(argv=None):
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    headless = bool(args.selftest)
+    if headless:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        os.environ.setdefault("QT_QUICK_BACKEND", "rhi")
+        os.environ.setdefault("QT_QPA_FONTDIR", r"C:\Windows\Fonts")
+        base = os.path.abspath(args.selftest)
+        os.environ.setdefault("LECTEUR_DATA", os.path.join(base, "_donnees"))
+        os.environ.setdefault("LECTEUR_CACHE", os.path.join(base, "_cache"))
+    from PySide6.QtCore import QCoreApplication, Qt, qInstallMessageHandler
+    from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon
+
+    # messages Qt / QML dans le journal (l'exe n'a pas de console) : avertissements visibles et datables
+    def qt_message(mode, ctx, msg):
+        try:
+            print(f"[qt] {msg}", file=sys.stderr, flush=True)
+        except Exception:
+            pass
+    qInstallMessageHandler(qt_message)
+    QCoreApplication.setOrganizationName("Lecteur")
+    QCoreApplication.setApplicationName("Lecteur")
+    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    app = QGuiApplication(sys.argv[:1])
+    app.setApplicationDisplayName("Lecteur")
+
+    files = [args.fichier] if args.fichier else []
+    if not headless:
+        from .instance import InstanceServer, send_to_running
+        if send_to_running(files):
+            return 0
+        server = InstanceServer()
+
+    fams = load_fonts()
+    f = QFont("Instrument Sans" if "Instrument Sans" in fams else (sorted(fams)[0] if fams else "Segoe UI"))
+    f.setPixelSize(15)
+    app.setFont(f)
+    icon = os.path.join(paths.ASSETS, "lecteur.ico")
+    if os.path.isfile(icon):
+        app.setWindowIcon(QIcon(icon))
+
+    ctx = build_context(headless)
+    qml = os.path.join(paths.QML_DIR, "Main.qml")
+
+    if headless:
+        from .winframe import WindowControl
+        from .headless import HeadlessHost
+        from . import selftest
+        w, h = (int(v) for v in args.taille.lower().split("x"))
+        host = HeadlessHost(w, h, args.dpr)
+        fen = WindowControl(None)
+        setup_engine(host.engine, ctx, fen)
+        root = host.load(qml)
+        test = selftest.Runner(app, host, root, ctx, fen, args)
+        app.aboutToQuit.connect(ctx["player"].shutdown)
+        test.start()
+        code = app.exec()
+        # l'interface d'abord, les objets Python ensuite (sinon chaque liaison QML signale un objet nul a la fermeture)
+        import shiboken6
+        host.timer.stop()
+        shiboken6.delete(host.root)
+        shiboken6.delete(host.engine)
+        return code
+
+    from PySide6.QtCore import QRect
+    from PySide6.QtQuick import QQuickView
+    from .winframe import FramelessView, WindowControl
+    view = FramelessView(native_frame=args.cadre_natif)
+    view.setColor(QColor("#020201"))
+    view.setTitle("Lecteur")
+    view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+    fen = WindowControl(view)
+    setup_engine(view.engine(), ctx, fen)
+    from PySide6.QtCore import QUrl
+    view.setSource(QUrl.fromLocalFile(qml))
+    if view.status() != QQuickView.Status.Ready:
+        for e in view.errors():
+            print(e.toString(), file=sys.stderr)
+        return 1
+    root = view.rootObject()
+    settings = ctx["settings"]
+    geo = settings.get("fenetre")
+    scr = app.primaryScreen().availableGeometry()
+    fill_work = False
+    if geo and len(geo) == 4:
+        r = QRect(*geo)
+        # fenetre enregistree qui couvre toute la zone de travail : on rouvre « agrandie » (sinon Windows
+        # garde coins arrondis et liseré sur une fenetre qui remplit l'ecran)
+        fill_work = any(r.contains(s.availableGeometry().adjusted(2, 2, -2, -2)) for s in app.screens())
+        if scr.intersects(r) or any(s.availableGeometry().intersects(r) for s in app.screens()):
+            view.setGeometry(r)
+        else:
+            geo = None
+    if not geo:
+        w, h = min(1280, int(scr.width() * 0.8)), min(760, int(scr.height() * 0.8))
+        view.setGeometry(QRect(scr.x() + (scr.width() - w) // 2, scr.y() + (scr.height() - h) // 2, w, h))
+    mesure = _frame_meter(view, app)
+    if settings.get("agrandie") or fill_work:
+        if fill_work:      # taille « restaurer » raisonnable, puis agrandie
+            w, h = min(1280, int(scr.width() * 0.8)), min(760, int(scr.height() * 0.8))
+            view.setGeometry(QRect(scr.x() + (scr.width() - w) // 2, scr.y() + (scr.height() - h) // 2, w, h))
+        view.showMaximized()
+    else:
+        view.show()
+    view.apply_native_style()
+
+    def save_geometry():
+        if not fen.fullScreen and not fen.pip:
+            settings.set("agrandie", fen.maximized)
+            if not fen.maximized:
+                g = view.geometry()
+                settings.set("fenetre", [g.x(), g.y(), g.width(), g.height()])
+
+    def on_quit():
+        save_geometry()
+        ctx["player"].shutdown()
+    app.aboutToQuit.connect(on_quit)
+    app.applicationStateChanged.connect(lambda s: ctx["prefs"].refresh())
+
+    def open_files(lst):
+        if lst:
+            call(root, "openFile", os.path.abspath(lst[0]))
+        fen.activate()
+    server.openRequested.connect(open_files)
+    if files:
+        call(root, "openFile", os.path.abspath(files[0]))
+    else:
+        ctx["library"].ensure_resume_thumb()
+    code = app.exec()
+    import shiboken6
+    shiboken6.delete(view)        # interface detruite avant les objets Python qu'elle lit
+    return code

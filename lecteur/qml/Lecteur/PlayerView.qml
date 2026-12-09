@@ -1,0 +1,846 @@
+import QtQuick
+import QtQuick.Effects
+import QtMultimedia
+
+// Ecran de lecture (maquette .player) : film plein cadre, titre en haut a gauche, trois capsules de verre
+// clair (lecture, options, PiP + plein ecran), timeline sans verre, bulles qui sortent des boutons.
+Item {
+    id: pv
+    property bool uiShown: true
+    property string openMenu: ""            // "sub", "aud", "more"
+    property real smoothTime: 0
+    property bool toastShown: false
+    property int toastAt: 0
+    property bool volDrag: false
+    property bool hideForZoom: false        // zoom accueil <-> lecteur : controles et voiles a 0 en 100 ms
+    readonly property bool controlsUp: uiShown && !hideForZoom && !morphing
+    // materialisation des capsules (MOTION.md 3.1b) : flou + voile + echelle sur un ressort, opacite a part (3.1)
+    readonly property real mat: Motion.reduced ? 1 : matSpring.value
+    readonly property real capsuleScale: Motion.materializeScale + (1 - Motion.materializeScale) * mat
+    SpringValue { id: matSpring; duration: Motion.materializeDur; value: 1; target: pv.controlsUp ? 1 : 0 }
+    readonly property bool narrow: width < 640
+    readonly property bool pip: fenetre.pip
+    readonly property alias backdropItem: backdrop
+    readonly property alias videoArea: stage
+    signal homeRequested()
+    signal openRequested()
+    signal addSubtitleRequested()
+
+    // ---------- geometrie (maquette : clamp() en px) ----------
+    function clamp(a, v, b) { return Math.max(a, Math.min(v, b)) }
+    readonly property real sideM: clamp(16, width * 0.024, 40)
+    readonly property real botM: clamp(14, width * 0.022, 28)
+    readonly property real gapM: clamp(12, width * 0.016, 22)
+    readonly property real va: player.aspect > 0 ? player.aspect : 16 / 9
+    readonly property rect videoRect: {
+        let w = width, h = width / va
+        if (h > height) { h = height; w = height * va }
+        // a 2 px pres de la taille source (pixels presque carres, ex. 595:594) : image affichee pixel pour
+        // pixel, calee sur la grille. Sinon un reechantillonnage 800 -> 799 floute toute l'image (mesure).
+        const dpr = Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+        const sw = player.videoWidth / dpr, sh = player.videoHeight / dpr
+        if (sw > 0 && Math.abs(w - sw) <= 2 && Math.abs(h - sh) <= 2 && sw <= width && sh <= height) { w = sw; h = sh }
+        return Qt.rect(Math.round((width - w) / 2), Math.round((height - h) / 2), w, h)
+    }
+
+    // ---------- etat ----------
+    function fmt(ms) { return timeline.fmt(ms) }
+    function osd(t) { osdLabel.text = t; osdBox.on = true; osdTimer.restart() }
+    function wake() {
+        uiShown = true
+        idle.restart()
+    }
+    function closeMenus() { openMenu = "" }
+    function toggleMenu(m) { openMenu = (openMenu === m) ? "" : m; wake() }
+    function togglePlay() { player.togglePause(); wake() }
+    function seekBy(ms) {
+        player.seekBy(ms)
+        smoothTime = player.time
+        osd((ms > 0 ? "+" : "−") + Math.abs(ms / 1000) + " s")
+        wake()
+    }
+    function volumeBy(d) {
+        player.setVolume(player.volume + d)
+        osd("Son " + Math.round(player.volume * 100) + " %")
+        wake()
+    }
+    function toggleMute() {
+        player.toggleMute()
+        osd(player.muted ? "Son coupé" : "Son " + Math.round(player.volume * 100) + " %")
+        wake()
+    }
+    readonly property var speeds: [0.5, 0.75, 1, 1.25, 1.5, 2]
+    function speedLabel(s) { return String(s).replace(".", ",") + "×" }
+    function setSpeed(s) { player.setRate(s); osd("Vitesse " + speedLabel(s)) }
+    function speedStep(dir) {
+        let i = speeds.indexOf(player.rate)
+        if (i < 0) i = 2
+        setSpeed(speeds[Math.max(0, Math.min(speeds.length - 1, i + dir))])
+    }
+    function toggleLoop() { player.setLoop(!player.loop); osd(player.loop ? "Lecture en boucle" : "Boucle désactivée") }
+    function toggleFull() { setFull(!fenetre.fullScreen) }
+    function setFull(on) {
+        if (on === fenetre.fullScreen) return
+        windowMorph(function() { fenetre.setFullScreen(on) })
+    }
+    function togglePip() { setPip(!fenetre.pip) }
+    function setPip(on) {
+        if (on === fenetre.pip) return
+        closeMenus()
+        windowMorph(function() { fenetre.setPip(on, va) })
+    }
+
+    // ---------- plein ecran / image dans l'image : l'image passe de son ancien cadre au nouveau (MOTION.md 3.13) ----------
+    // La fenetre change de taille d'un coup (Windows ne sait pas l'animer sans saccade) ; ce qui bouge, c'est
+    // l'image : a la 1re image apres le changement, elle est exactement ou elle etait a l'ecran, puis rejoint
+    // sa place sur ressort. Ref. macOS « Enter Full Screen » (la fenetre grandit jusqu'a l'ecran, fond noir) ;
+    // retour de l'image dans l'image d'iOS/macOS. Translation + echelle UNIFORME : l'image n'est jamais deformee.
+    readonly property var win: pv.Window.window
+    property rect morphFrom: Qt.rect(0, 0, 0, 0)    // rectangle video a l'ecran avant le changement
+    property bool morphing: false                    // controles caches pendant le changement
+    property bool morphArmed: false                  // en attente du nouveau cadre de fenetre
+    readonly property real morphP: morphSpring.value // 0 = ancien cadre, 1 = place finale
+    readonly property real m_s0: (morphFrom.width > 0 && videoRect.width > 0) ? morphFrom.width / videoRect.width : 1
+    readonly property real m_tx0: (win && morphFrom.width > 0) ? morphFrom.x - win.x - videoRect.x * m_s0 : 0
+    readonly property real m_ty0: (win && morphFrom.width > 0) ? morphFrom.y - win.y - videoRect.y * m_s0 : 0
+    readonly property real morphScale: 1 + (m_s0 - 1) * (1 - morphP)
+    readonly property real morphX: m_tx0 * (1 - morphP)
+    readonly property real morphY: m_ty0 * (1 - morphP)
+    SpringValue {
+        id: morphSpring
+        duration: Motion.morphDur
+        value: 1; target: 1
+        onSettled: if (pv.morphing && target === 1) { pv.morphing = false; pv.wake() }
+    }
+    function windowMorph(apply) {
+        if (Motion.reduced || !win || fenetre.headless) { apply(); wake(); return }
+        // ou est l'image MAINTENANT (peut etre en plein vol si on rappuie) : c'est le depart
+        const vr = videoRect, s = morphScale
+        morphArmed = false
+        morphFrom = Qt.rect(win.x + vr.x * s + morphX, win.y + vr.y * s + morphY, vr.width * s, vr.height * s)
+        morphSpring.snap(0)            // identite a l'ecran tant que la fenetre n'a pas change
+        const up = uiLayer.opacity > 0.05 || pipLayer.opacity > 0.05
+        morphing = true
+        // controles d'abord effaces (100 ms, comme le zoom 3.10), puis la fenetre change
+        if (up) { morphApply.fn = apply; morphApply.restart() }
+        else { morphArmed = true; morphFallback.restart(); apply() }
+    }
+    Timer { id: morphApply; property var fn; interval: Motion.press
+            onTriggered: { pv.morphArmed = true; morphFallback.restart(); fn() } }
+    // filet : si la fenetre ne change pas (deja dans l'etat voulu), on termine quand meme
+    Timer { id: morphFallback; interval: 400; onTriggered: pv.morphGo() }
+    function morphGo() {
+        if (!morphArmed) return
+        morphArmed = false
+        morphFallback.stop()
+        morphSpring.target = 1
+    }
+    // le nouveau cadre arrive : l'image part de l'ancien (la liaison suit la geometrie en direct)
+    onWidthChanged: if (morphArmed) morphGo()
+    onHeightChanged: if (morphArmed) morphGo()
+
+    readonly property bool hoverControls: playGlass.hovered || optGlass.hovered || topGlass.hovered || timeline.hovered
+                                          || backBtn.hovered || subMenu.hovered || audMenu.hovered || moreMenu.hovered
+                                          || volBubble.hovered || toast.hovered || pipGlass.hovered || pipExit.hovered
+    Timer {
+        id: idle
+        interval: Motion.idleDelay
+        onTriggered: {
+            if (player.playing && pv.openMenu === "" && !volBubble.open && !pv.hoverControls && !timeline.scrubbing)
+                pv.uiShown = false
+            else if (pv.hoverControls || pv.openMenu !== "") restart()
+        }
+    }
+    Connections {
+        target: player
+        function onStateChanged() { if (!player.playing) pv.uiShown = true; else idle.restart() }
+        function onTimeChanged() {
+            pv.smoothTime = player.time; clock.base = player.time; clock.t = 0
+            // saut ailleurs que la position de reprise : le toast n'a plus de sens
+            if (pv.toastShown && (player.time < pv.toastAt - 1500 || player.time > pv.toastAt + Motion.toastHold + 2000))
+                pv.toastShown = false
+        }
+        function onResumed(ms) { pv.toastAt = ms; pv.toastShown = true; toastTimer.restart() }
+        function onNotice(t) { pv.osd(t) }
+        function onMediaChanged() { pv.openMenu = ""; pv.toastShown = false; pv.smoothTime = 0 }
+    }
+    // temps lisse entre deux releves de VLC (barre fluide)
+    FrameAnimation {
+        id: clock
+        property real base: 0
+        property real t: 0
+        running: player.state === "playing" && pv.visible && (pv.uiShown || pv.pip)
+        onTriggered: {
+            t += frameTime * 1000 * player.rate
+            pv.smoothTime = Math.min(base + Math.min(t, 400), player.duration)
+        }
+    }
+
+    // ---------- fond : video + voiles (c'est ce que le verre floute) ----------
+    Rectangle { anchors.fill: parent; color: Theme.player }
+    Item {
+        id: backdrop
+        anchors.fill: parent
+        Item {
+            id: stage
+            x: pv.videoRect.x; y: pv.videoRect.y
+            width: pv.videoRect.width; height: pv.videoRect.height
+            VideoOutput {
+                id: vo
+                anchors.fill: parent
+                fillMode: VideoOutput.Stretch
+                Component.onCompleted: videoBridge.attachSink(vo.videoSink)
+            }
+            // video HDR (PQ/HLG) : conversion vers l'ecran SDR par la table 3D de Qt (sinon image delavee)
+            // pixels physiques occupes a l'ecran, et taille du calque : la source entiere (au plus 2,5x l'ecran)
+            readonly property real pxr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+            readonly property size dst: Qt.size(Math.max(1, Math.round(width * pxr)), Math.max(1, Math.round(height * pxr)))
+            readonly property size src: Qt.size(Math.min(player.videoWidth, Math.ceil(dst.width * 2.5)),
+                                                Math.min(player.videoHeight, Math.ceil(dst.height * 2.5)))
+            // source nettement plus grande que sa place (4K sur 1080p) : reduction Lanczos par le shader
+            readonly property bool downscale: player.videoWidth > dst.width * 1.25 || player.videoHeight > dst.height * 1.25
+            layer.enabled: player.hdrLut !== "" || downscale || player.yuvFix.length > 0
+            layer.textureSize: downscale ? src : Qt.size(0, 0)
+            // HDR : calque en flottant, le signal PQ 10 bits n'est pas re-quantifie en 8 bits avant la table 3D
+            // (mesure : bandes et noirs bouches dans les degrades sombres en RGBA8)
+            layer.format: player.hdrLut !== "" ? ShaderEffectSource.RGBA16F : ShaderEffectSource.RGBA8
+            layer.effect: VideoEffect {
+                lutSource: player.hdrLut
+                fix: player.yuvFix
+                srcSize: stage.downscale ? stage.src : stage.dst
+                dstSize: stage.dst
+                downscale: stage.downscale
+            }
+        }
+        Item {
+            anchors.fill: parent
+            opacity: pv.pip ? 0 : uiLayer.opacity
+            Rectangle {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                height: 110
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#61000000" }
+                    GradientStop { position: 1; color: "#00000000" }
+                }
+            }
+            Rectangle {
+                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                height: pv.narrow ? 230 : 200
+                gradient: Gradient {
+                    GradientStop { position: 0; color: "#00000000" }
+                    GradientStop { position: 0.55; color: "#47000000" }
+                    GradientStop { position: 1; color: "#8C000000" }
+                }
+            }
+        }
+    }
+
+    // ---------- souris sur l'image : clic = pause, double-clic = plein ecran, glisser = deplacer ----------
+    MouseArea {
+        id: videoMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.LeftButton
+        cursorShape: pv.uiShown ? Qt.ArrowCursor : Qt.BlankCursor
+        property point pressPos
+        property bool moved: false
+        onPressed: function(m) { pressPos = Qt.point(m.x, m.y); moved = false }
+        onPositionChanged: function(m) {
+            // reveil sur l'evenement souris lui-meme (meme image), le HoverHandler du bas couvre les controles
+            if (!pressed && (Math.abs(m.x - wakeHover.last.x) > 0.5 || Math.abs(m.y - wakeHover.last.y) > 0.5)) {
+                wakeHover.last = Qt.point(m.x, m.y); pv.wake()
+            }
+            if (pressed && !moved && (Math.abs(m.x - pressPos.x) > 4 || Math.abs(m.y - pressPos.y) > 4)) {
+                moved = true
+                clickTimer.stop()
+                if (!fenetre.fullScreen) fenetre.startMove()
+            }
+        }
+        // reponse immediate (des la 1re image) : le clic met en pause tout de suite, sans attendre 220 ms de
+        // savoir si un 2e clic suit ; le double-clic annule ce 1er clic et bascule le plein ecran.
+        // Ref. lecteur web de YouTube (meme compromis : pause immediate, double-clic = plein ecran sans pause).
+        property bool firstToggled: false
+        onClicked: {
+            firstToggled = false
+            if (moved) return
+            if (pv.openMenu !== "") { pv.closeMenus(); return }
+            if (player.state === "error") return
+            pv.togglePlay()
+            firstToggled = true
+            clickTimer.restart()
+        }
+        onDoubleClicked: {
+            if (firstToggled && clickTimer.running) player.togglePause()
+            firstToggled = false
+            clickTimer.stop()
+            if (!pv.pip) pv.toggleFull()
+        }
+        onWheel: function(w) {
+            const d = w.angleDelta.y !== 0 ? w.angleDelta.y : w.angleDelta.x
+            if (d !== 0) pv.volumeBy(d > 0 ? 0.05 : -0.05)
+        }
+    }
+    Timer { id: clickTimer; interval: Qt.styleHints.mouseDoubleClickInterval + 50 }      // fenetre du double-clic (le 1er clic a deja agi)
+
+    // ---------- sous-titres texte (dessines par l'appli ; ASS et images : incrustes par VLC) ----------
+    Item {
+        id: subs
+        anchors.fill: parent
+        // apparition / disparition SECHES, comme Netflix (09/12 : « ya pas besoin » d'animation in/out)
+        visible: player.subtitleText !== "" && !pv.hideForZoom
+        // facon Netflix web (choix du 09/12) : 5,2 % de la hauteur de l'ecran, gras, halo noir flou sans decalage,
+        // bas du bloc a 90 % de l'ecran (meme sur les films a bandes noires, comme Netflix)
+        readonly property real fontPx: Math.round(Math.max(18, pv.height * 0.052) * (pv.pip ? 0.85 : 1))
+        readonly property real restBottom: pv.height * 0.90
+        readonly property bool uiUp: pv.uiShown && !pv.pip && !pv.hideForZoom
+        // au-dessus des controles (rangee du bas ou timeline en fenetre etroite) et du toast « Reprise » s'il est la
+        readonly property real aboveControls: Math.min(timeline.y, playGlass.y) - 16
+        readonly property real aboveToast: toast.y - 16
+        readonly property real bottomY: {
+            let b = restBottom
+            if (uiUp) b = Math.min(b, aboveControls)
+            if (uiUp && pv.toastShown) b = Math.min(b, aboveToast)
+            return b
+        }
+        // seul le bas du bloc glisse quand les controles ou le toast apparaissent (sp-smooth 0,25 s) ;
+        // un changement de nombre de lignes reste instantane (sinon le texte « monte » a chaque phrase)
+        property real animBottom: bottomY
+        Behavior on animBottom {
+            enabled: !Motion.reduced
+            SpringAnimation { spring: Motion.smoothSpring; damping: Motion.smoothDamping; epsilon: Motion.epsilon }
+        }
+        Text {
+            id: subText
+            width: Math.min(pv.width * 0.8, pv.width - 2 * pv.sideM)
+            x: (pv.width - width) / 2
+            y: player.subtitleTop ? pv.videoRect.y + pv.videoRect.height * 0.06 : subs.animBottom - height
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            textFormat: Text.StyledText
+            text: player.subtitleText
+            color: "white"
+            // Inter 600, taille optique 28 : la police libre la plus proche de Netflix Sans « bolder » du lecteur
+            // web (recouvrement 80 % sur captures reelles, cf. _captures/soustitres/comparaison-polices.png, 09/12)
+            font.family: "Inter"
+            font.variableAxes: { "opsz": 28 }
+            font.pixelSize: subs.fontPx
+            font.weight: 600
+            lineHeight: 1.0
+            layer.enabled: true
+            layer.effect: MultiEffect {
+                shadowEnabled: true
+                shadowColor: "black"
+                shadowOpacity: 1
+                blurMax: 14
+                shadowBlur: 0.5
+                shadowHorizontalOffset: 0
+                shadowVerticalOffset: 0
+                autoPaddingEnabled: true
+            }
+        }
+    }
+
+    // ---------- interface ----------
+    Item {
+        id: uiLayer
+        objectName: "uiLayer"
+        anchors.fill: parent
+        visible: !pv.pip
+        enabled: pv.controlsUp
+        // 3.1 : entree 200 ms e-out, masquage auto 300 ms e-inout ; zoom / plein ecran : sortie en 100 ms
+        Fade {
+            target: uiLayer; on: pv.controlsUp
+            durationFor: function(on) { return on ? Motion.controlsIn : (pv.hideForZoom || pv.morphing) ? Motion.press : Motion.controlsOut }
+        }
+
+        // haut : titre a gauche, capsule PiP + plein ecran, boutons de fenetre
+        Item {
+            id: backBtn
+            objectName: "backBtn"
+            readonly property bool hovered: backMa.containsMouse
+            PressScale { target: backBtn; pressed: backMa.pressed; depth: 0.97 }
+            x: pv.sideM; y: 18
+            height: 44
+            width: Math.min(4 + 22 + 6 + backTitle.implicitWidth + 10, pv.width * 0.46)
+            Rectangle {
+                anchors.fill: parent; radius: 22; color: "white"
+                opacity: backMa.containsMouse ? 0.08 : 0
+                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+            }
+            Row {
+                id: backRow
+                x: 4; height: parent.height; spacing: 6
+                Icon { name: "chev"; width: 22; height: 22; anchors.verticalCenter: parent.verticalCenter }
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    id: backTitle
+                    width: backBtn.width - 4 - 22 - 6 - 10
+                    text: player.title
+                    weight: 600
+                    font.letterSpacing: -0.075
+                    style: Text.Raised
+                    styleColor: "#59000000"
+                }
+            }
+            MouseArea {
+                id: backMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: pv.homeRequested()
+            }
+            Accessible.role: Accessible.Button
+            Accessible.name: "Retour à la bibliothèque"
+        }
+
+        Row {
+            id: topRight
+            anchors.right: parent.right
+            anchors.rightMargin: winButtons.visible ? 8 : pv.sideM
+            y: 18
+            spacing: 12
+            Glass {
+                id: topGlass
+                objectName: "topGlass"
+                backdrop: backdrop
+                active: uiLayer.opacity > 0
+                materialize: pv.mat
+                scale: pv.capsuleScale
+                width: 4 + 40 + 2 + 40 + 4; height: 48
+                Row {
+                    x: 4; y: 4; spacing: 2
+                    IconButton { glass: topGlass; icon: "pip"; accessibleName: "Image dans l’image"; onClicked: pv.togglePip() }
+                    IconButton {
+                        glass: topGlass
+                        icon: fenetre.fullScreen ? "fullexit" : "full"
+                        accessibleName: fenetre.fullScreen ? "Quitter le plein écran (Échap)" : "Plein écran (F)"
+                        onClicked: pv.toggleFull()
+                    }
+                }
+            }
+            WindowButtons { id: winButtons; anchors.verticalCenter: topGlass.verticalCenter }
+        }
+
+        // message en haut a droite, sous la capsule (MOTION.md 3.8)
+        Item {
+            id: osdBox
+            property bool on: false
+            anchors.right: parent.right
+            anchors.rightMargin: pv.sideM
+            y: 18 + 48 + 12
+            width: osdLabel.implicitWidth; height: osdLabel.implicitHeight
+            property real dy: -4
+            transform: Translate { y: osdBox.dy }
+            Fade { target: osdBox; on: osdBox.on; inDuration: Motion.fast; outDuration: Motion.slow }
+            Fade { target: osdBox; property: "dy"; on: osdBox.on; onValue: 0; offValue: -4; motion: true
+                   inDuration: Motion.base; outDuration: Motion.slow }
+            Label {
+                id: osdLabel
+                weight: 600
+                tabular: true
+                style: Text.Raised
+                styleColor: "#80000000"
+            }
+        }
+
+        // toast de reprise (MOTION.md 3.9)
+        Glass {
+            id: toast
+            objectName: "toast"
+            backdrop: backdrop
+            active: pv.toastShown || opacity > 0
+            x: pv.sideM
+            y: pv.height - (pv.narrow ? 132 : 96) - height
+            height: 44
+            width: toastRow.implicitWidth + 18 + 6
+            visible: opacity > 0.001
+            Fade { target: toast; on: pv.toastShown; inDuration: Motion.base; outDuration: Motion.slow }
+            // arrivee sur ressort (MOTION.md 3.9) : monte de 8 px, le verre se materialise, 96 % -> 100 %
+            readonly property real arrive: Motion.reduced ? 1 : toastSpring.value
+            materialize: arrive
+            scale: Motion.materializeScale + (1 - Motion.materializeScale) * arrive
+            transformOrigin: Item.Left
+            transform: Translate { y: 8 * (1 - toast.arrive) }
+            SpringValue { id: toastSpring; duration: Motion.springDur / 1000; target: pv.toastShown ? 1 : 0 }
+            Row {
+                id: toastRow
+                x: 18; height: parent.height; spacing: 14
+                Label {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Reprise à " + pv.fmt(pv.toastAt)
+                    tabular: true
+                    font.pixelSize: 14
+                    weight: 500
+                }
+                Item {
+                    id: restartBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: rlab.implicitWidth + 28; height: 36
+                    PressScale { target: restartBtn; pressed: rma.pressed; depth: 0.96 }
+                    Rectangle {
+                        anchors.fill: parent; radius: 18; color: "white"
+                        opacity: rma.containsMouse ? 0.22 : 0.14
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                    }
+                    Label { id: rlab; anchors.centerIn: parent; text: "Recommencer"; font.pixelSize: 14; weight: 600 }
+                    MouseArea {
+                        id: rma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: { player.restart(); pv.toastShown = false }
+                    }
+                }
+            }
+        }
+
+        // ---------- rangee du bas ----------
+        Glass {
+            id: playGlass
+            objectName: "playGlass"
+            backdrop: backdrop
+            active: uiLayer.opacity > 0
+            materialize: pv.mat
+            scale: pv.capsuleScale
+            x: pv.sideM
+            y: pv.height - pv.botM - 48
+            height: 48
+            width: pv.narrow ? 48 : 132
+            Row {
+                x: 4; y: 4; spacing: 2
+                IconButton {
+                    glass: playGlass; visible: !pv.narrow; icon: "back10"; iconSize: 26
+                    accessibleName: "Reculer de 10 secondes"; onClicked: pv.seekBy(-10000)
+                }
+                IconButton {
+                    id: ppBtn
+                    objectName: "ppBtn"
+                    glass: playGlass
+                    icon: "play"; altIcon: "pause"; iconSize: 24
+                    alt: player.playing
+                    accessibleName: player.playing ? "Pause (Espace)" : "Lecture (Espace)"
+                    onClicked: pv.togglePlay()
+                }
+                IconButton {
+                    glass: playGlass; visible: !pv.narrow; icon: "fwd10"; iconSize: 26
+                    accessibleName: "Avancer de 10 secondes"; onClicked: pv.seekBy(10000)
+                }
+            }
+        }
+
+        Timeline {
+            id: timeline
+            objectName: "timeline"
+            x: pv.narrow ? pv.sideM : playGlass.x + playGlass.width + pv.gapM
+            width: pv.narrow ? pv.width - 2 * pv.sideM : optGlass.x - pv.gapM - x
+            y: pv.narrow ? pv.height - pv.botM - 48 - 6 - 44 + (44 - 48) / 2 : pv.height - pv.botM - 48
+            duration: player.duration
+            time: pv.smoothTime
+            thumbSource: thumbs
+            hdrLut: player.hdrLut
+            onScrub: function(ms, fin) {
+                pv.wake()
+                pv.smoothTime = ms
+                if (fin) { seekThrottle.stop(); player.seek(ms) }
+                else { seekThrottle.pending = ms; if (!seekThrottle.running) seekThrottle.start() }
+            }
+        }
+        Timer {
+            id: seekThrottle
+            property real pending: -1
+            interval: 70
+            onTriggered: if (pending >= 0) { player.seek(pending); pending = -1 }
+        }
+
+        Glass {
+            id: optGlass
+            objectName: "optGlass"
+            backdrop: backdrop
+            active: uiLayer.opacity > 0
+            materialize: pv.mat
+            scale: pv.capsuleScale
+            x: pv.width - pv.sideM - width
+            y: pv.height - pv.botM - 48
+            height: 48
+            width: 4 + 4 * 40 + 3 * 2 + 4
+            Row {
+                x: 4; y: 4; spacing: 2
+                IconButton {
+                    id: subBtn; glass: optGlass; icon: "cc"; expanded: pv.openMenu === "sub"
+                    objectName: "subBtn"
+                    accessibleName: "Sous-titres"; onClicked: pv.toggleMenu("sub")
+                }
+                IconButton {
+                    id: audBtn; glass: optGlass; icon: "audio"; expanded: pv.openMenu === "aud"
+                    objectName: "audBtn"
+                    accessibleName: "Audio"; onClicked: pv.toggleMenu("aud")
+                }
+                IconButton {
+                    id: volBtn; glass: optGlass
+                    objectName: "volBtn"
+                    icon: "vol"; altIcon: "mute"
+                    alt: player.muted || player.volume <= 0
+                    accessibleName: "Couper le son (M)"
+                    onClicked: pv.toggleMute()
+                }
+                IconButton {
+                    id: moreBtn; glass: optGlass; icon: "more"; expanded: pv.openMenu === "more"
+                    objectName: "moreBtn"
+                    accessibleName: "Plus d’options"; onClicked: pv.toggleMenu("more")
+                }
+            }
+        }
+
+        // ---------- bulles ----------
+        // bande invisible de 16 px entre le bouton volume et sa bulle (MOTION.md 3.7)
+        Item {
+            id: volBand
+            x: optGlass.x + 4 + 2 * 42
+            y: optGlass.y - 14
+            width: 40; height: 18
+            HoverHandler { id: bandHover }
+        }
+        Bubble {
+            id: volBubble
+            objectName: "volBubble"
+            readonly property bool hovered: volHover.hovered
+            backdrop: backdrop
+            anchorItem: volBtn
+            finalRadius: 22
+            // centree sur le bouton volume ; 132 px : son bord droit tombe pile sur celui de la capsule (meme marge)
+            width: 132; height: 44
+            x: Math.max(pv.sideM, Math.min(optGlass.x + 4 + 2 * 42 + 20 - width / 2, pv.width - pv.sideM - width))
+            y: optGlass.y - 10 - height
+            open: pv.openMenu === "" && !pv.pip && uiLayer.opacity > 0.5
+                  && (volBtn.hovered || volHover.hovered || bandHover.hovered || pv.volDrag)
+            HoverHandler { id: volHover }
+            Item {
+                id: vtrack
+                objectName: "vtrack"
+                x: 18; width: parent.width - 36; height: parent.height
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width; height: 4; radius: 2
+                    color: "#40FFFFFF"
+                    // piste 0..200 % (comme VLC) ; repere discret a 100 %, au-dela = amplification
+                    Item {
+                        width: parent.width * (player.muted ? 0 : player.volume / 2); height: parent.height; clip: true
+                        Rectangle { width: vtrack.width; height: 4; radius: 2; color: Theme.ink }
+                    }
+                    Rectangle {
+                        x: Math.round(parent.width / 2) - 1; anchors.verticalCenter: parent.verticalCenter
+                        width: 2; height: 10; radius: 1
+                        color: player.volume > 1 && !player.muted ? "#80000000" : "#66FFFFFF"
+                    }
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    cursorShape: Qt.PointingHandCursor
+                    preventStealing: true
+                    // aimante a 100 % pour retrouver le volume normal sans viser au pixel
+                    function set(x) {
+                        let v = Math.max(0, Math.min(2, 2 * x / width))
+                        if (Math.abs(v - 1) < 0.06) v = 1
+                        player.setVolume(v)
+                    }
+                    onPressed: function(m) { pv.volDrag = true; set(m.x) }
+                    onPositionChanged: function(m) { if (pressed) set(m.x) }
+                    onReleased: pv.volDrag = false
+                    onCanceled: pv.volDrag = false
+                    onWheel: function(w) { pv.volumeBy(w.angleDelta.y > 0 ? 0.05 : -0.05) }
+                }
+                Accessible.role: Accessible.Slider
+                Accessible.name: "Volume"
+            }
+        }
+
+        component MenuBubble: Bubble {
+            readonly property bool hovered: mh.hovered
+            backdrop: pv.backdropItem      // (`backdrop: backdrop` se designait lui-meme : boucle de liaison)
+            finalRadius: 18
+            x: optGlass.x + optGlass.width - width
+            y: optGlass.y - 10 - height
+            HoverHandler { id: mh }
+        }
+
+        MenuBubble {
+            id: subMenu
+            objectName: "subMenu"
+            anchorItem: subBtn
+            open: pv.openMenu === "sub"
+            width: Math.min(380, Math.max(248, subCol.implicitWidth + 12))
+            height: subCol.implicitHeight + 12
+            Column {
+                id: subCol
+                x: 6; y: 6; width: parent.width - 12
+                Repeater {
+                    model: player.subtitleTracks
+                    MenuOption {
+                        label: modelData.label; detail: modelData.detail
+                        checked: modelData.key === player.subtitleTrack
+                        onClicked: {
+                            player.selectSubtitle(modelData.key)
+                            pv.osd(modelData.key === "off" ? "Sous-titres désactivés" : "Sous-titres : " + modelData.label)
+                            closeLater.restart()
+                        }
+                    }
+                }
+                Item { width: parent.width; height: 13
+                    Rectangle { x: 10; y: 6; width: parent.width - 20; height: 1; color: "#1AFFFFFF" } }
+                MenuOption {
+                    label: "Ajouter un fichier…"; checked: false
+                    onClicked: { pv.closeMenus(); pv.addSubtitleRequested() }
+                }
+            }
+        }
+        MenuBubble {
+            id: audMenu
+            objectName: "audMenu"
+            anchorItem: audBtn
+            open: pv.openMenu === "aud"
+            width: Math.min(380, Math.max(248, audCol.implicitWidth + 12))
+            height: audCol.implicitHeight + 12
+            Column {
+                id: audCol
+                x: 6; y: 6; width: parent.width - 12
+                Repeater {
+                    model: player.audioTracks
+                    MenuOption {
+                        label: modelData.label; detail: modelData.detail
+                        checked: modelData.id === player.audioTrack
+                        onClicked: {
+                            player.selectAudio(modelData.id)
+                            pv.osd("Audio : " + modelData.label)
+                            closeLater.restart()
+                        }
+                    }
+                }
+                MenuOption {
+                    visible: player.audioTracks.length === 0
+                    label: "Aucune piste audio"; checked: false; enabled: false
+                }
+            }
+        }
+        MenuBubble {
+            id: moreMenu
+            objectName: "moreMenu"
+            anchorItem: moreBtn
+            open: pv.openMenu === "more"
+            width: 248
+            height: moreCol.implicitHeight + 12
+            Column {
+                id: moreCol
+                x: 6; y: 6; width: parent.width - 12
+                Item {
+                    width: parent.width; height: 6 + 18 + 4
+                    Label { x: 34; y: 6; text: "Vitesse"; font.pixelSize: 13; weight: 600; color: Theme.faint }
+                }
+                Item {
+                    width: parent.width; height: 2 + 34 + 6
+                    Row {
+                        id: speedRow
+                        x: 4; y: 2; spacing: 2
+                        readonly property real cell: (parent.width - 8 - 5 * 2) / 6
+                        Repeater {
+                            model: pv.speeds
+                            Item {
+                                width: speedRow.cell; height: 34
+                                readonly property bool on: Math.abs(player.rate - modelData) < 0.001
+                                Rectangle {
+                                    anchors.fill: parent; radius: 10
+                                    color: parent.on ? Theme.ink : "white"
+                                    opacity: parent.on ? 1 : (sma.containsMouse ? 0.10 : 0)
+                                }
+                                Label {
+                                    anchors.centerIn: parent
+                                    text: pv.speedLabel(modelData)
+                                    tabular: true
+                                    font.pixelSize: 13; weight: 600
+                                    color: parent.on ? Theme.inkText : Theme.ink
+                                }
+                                MouseArea { id: sma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                            onClicked: pv.setSpeed(modelData) }
+                                Accessible.role: Accessible.RadioButton
+                                Accessible.name: "Vitesse " + pv.speedLabel(modelData)
+                            }
+                        }
+                    }
+                }
+                Item { width: parent.width; height: 13
+                    Rectangle { x: 10; y: 6; width: parent.width - 20; height: 1; color: "#1AFFFFFF" } }
+                MenuOption { label: "Lire en boucle"; checked: player.loop; onClicked: pv.toggleLoop() }
+                MenuOption { label: "Revenir au début"; checked: false
+                             onClicked: { player.seek(0); pv.smoothTime = 0; closeLater.restart() } }
+            }
+        }
+        Timer { id: closeLater; interval: Motion.bubbleCloseAfterChoice; onTriggered: pv.closeMenus() }
+    }
+
+    // ---------- image dans l'image : commandes reduites ----------
+    Item {
+        id: pipLayer
+        anchors.fill: parent
+        visible: pv.pip
+        enabled: pv.uiShown && !pv.morphing
+        Fade {
+            target: pipLayer; on: pv.uiShown && !pv.morphing
+            durationFor: function(on) { return on ? Motion.controlsIn : pv.morphing ? Motion.press : Motion.controlsOut }
+        }
+        Glass {
+            id: pipGlass
+            backdrop: backdrop
+            active: pv.pip && pipLayer.opacity > 0
+            anchors.centerIn: parent
+            height: 48
+            width: 132
+            Row {
+                x: 4; y: 4; spacing: 2
+                IconButton { glass: pipGlass; icon: "back10"; iconSize: 26; accessibleName: "Reculer de 10 secondes"; onClicked: pv.seekBy(-10000) }
+                IconButton { glass: pipGlass; icon: "play"; altIcon: "pause"; iconSize: 24; alt: player.playing
+                             accessibleName: "Lecture ou pause"; onClicked: pv.togglePlay() }
+                IconButton { glass: pipGlass; icon: "fwd10"; iconSize: 26; accessibleName: "Avancer de 10 secondes"; onClicked: pv.seekBy(10000) }
+            }
+        }
+        Glass {
+            id: pipExit
+            objectName: "pipExit"
+            backdrop: backdrop
+            active: pv.pip && pipLayer.opacity > 0
+            anchors.right: parent.right; anchors.top: parent.top
+            anchors.margins: 10
+            width: 48; height: 48
+            IconButton { x: 4; y: 4; glass: pipExit; icon: "pipexit"; accessibleName: "Revenir à la fenêtre"; onClicked: pv.togglePip() }
+        }
+        Rectangle {
+            anchors.left: parent.left; anchors.bottom: parent.bottom
+            height: 3
+            width: parent.width * (player.duration > 0 ? pv.smoothTime / player.duration : 0)
+            color: Theme.ink
+        }
+    }
+
+    // ---------- fichier illisible ----------
+    Column {
+        anchors.centerIn: parent
+        spacing: 16
+        visible: player.state === "error"
+        Label { anchors.horizontalCenter: parent.horizontalCenter; text: player.error; font.pixelSize: 17; weight: 600 }
+        Item {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: elab.implicitWidth + 32; height: 40
+            Rectangle { anchors.fill: parent; radius: 20; color: Theme.row2 }
+            Label { id: elab; anchors.centerIn: parent; text: "Revenir aux vidéos"; font.pixelSize: 14; weight: 600 }
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pv.homeRequested() }
+        }
+    }
+
+    Timer { id: osdTimer; interval: Motion.osdHold; onTriggered: osdBox.on = false }
+    Timer { id: toastTimer; interval: Motion.toastHold; onTriggered: pv.toastShown = false }
+    onToastShownChanged: if (toastShown) toastTimer.restart()
+    // reveil sur VRAI mouvement (Qt renvoie un survol a chaque image quand la scene bouge sous le pointeur)
+    HoverHandler {
+        id: wakeHover
+        property point last: Qt.point(-1, -1)
+        onPointChanged: {
+            const p = point.position
+            if (Math.abs(p.x - last.x) > 0.5 || Math.abs(p.y - last.y) > 0.5) { last = p; pv.wake() }
+        }
+    }
+}
