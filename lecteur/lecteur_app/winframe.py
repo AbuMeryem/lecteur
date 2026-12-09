@@ -54,6 +54,12 @@ def hit_test(x, y, w, h, border):
     return None
 
 
+class WINDOWPLACEMENT(ctypes.Structure):
+    _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT), ("showCmd", wintypes.UINT),
+                ("ptMinPosition", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                ("rcNormalPosition", wintypes.RECT)]
+
+
 class NCCALCSIZE_PARAMS(ctypes.Structure):
     _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
 
@@ -313,16 +319,52 @@ class WindowControl(QObject):
             return
         if on:
             self._was_max = self._max
+            self._normal_rect = self._placement_normal()
             self.view.fullscreen = True
             self.view.apply_edges()          # ni coins ni liseré des la 1re image plein ecran
             self.view.showFullScreen()
         else:
             self.view.fullscreen = False
-            if self._was_max:
+            if self._was_max and self._native_restore_max():
+                pass
+            elif self._was_max:
                 self.view.showMaximized()
             else:
                 self.view.showNormal()
             self.view.apply_native_style()
+
+    def _placement_normal(self):
+        """Rectangle « normal » de la fenetre (celui retrouve en la restaurant), meme agrandie."""
+        if os.name != "nt" or self.view is None:
+            return None
+        wp = WINDOWPLACEMENT(); wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+        if not user32.GetWindowPlacement(int(self.view.winId()), ctypes.byref(wp)):
+            return None
+        r = wp.rcNormalPosition
+        return (r.left, r.top, r.right, r.bottom)
+
+    def _native_restore_max(self):
+        """Plein ecran -> agrandie EN UNE FOIS. Qt repasse par la taille normale (une image en petit,
+        le bureau visible autour) avant d'agrandir : on agrandit nous-memes, Qt suit par WM_SIZE."""
+        if os.name != "nt" or not self._normal_rect or os.environ.get("LECTEUR_SORTIE_QT") == "1":
+            return False
+        try:
+            hwnd = int(self.view.winId())
+            style = user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+            want = (style & ~0x80000000) | WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+            user32.SetWindowLongPtrW(hwnd, GWL_STYLE, want)          # WS_POPUP du plein ecran retire
+            wp = WINDOWPLACEMENT(); wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+            user32.GetWindowPlacement(hwnd, ctypes.byref(wp))
+            wp.flags = 0
+            wp.showCmd = 3                                             # SW_SHOWMAXIMIZED
+            wp.rcNormalPosition = wintypes.RECT(*self._normal_rect)
+            ok = bool(user32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+            if ok:
+                self.view.setWindowStates(Qt.WindowState.WindowMaximized)   # Qt aligne son etat (deja agrandie)
+            return ok
+        except Exception as e:
+            self.view.errors.append("sortie:" + repr(e))
+            return False
 
     @Slot()
     def toggleMaximize(self):

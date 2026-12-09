@@ -18,3 +18,4 @@ SpringValue 1.0 SpringValue.qml
 PressScale 1.0 PressScale.qml
 Reveal 1.0 Reveal.qml
 Fade 1.0 Fade.qml
+SeriesView 1.0 SeriesView.qml

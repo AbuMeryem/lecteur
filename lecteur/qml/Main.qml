@@ -54,7 +54,7 @@ Item {
     }
     function canZoom() {
         const it = library.resumeItem
-        return !Motion.reduced && it && it.path === player.source && player.videoWidth > 0 && home.heroThumb.width > 0
+        return !Motion.reduced && !home.showOpen && it && it.path === player.source && player.videoWidth > 0 && home.heroThumb.width > 0
     }
     // geometrie : l'image plein cadre recadree comme la vignette (« cover ») tombe exactement dessus
     function zoomGeo() {
@@ -117,6 +117,7 @@ Item {
             home.revealRows()
         }
         page = "home"
+        medialib.refresh()
     }
     function showPlayer(fromHero) {
         finishZoom()
@@ -203,6 +204,7 @@ Item {
         visible: root.homeOn && player.available
         z: 1
         onOpenRequested: openDialog.open()
+        onAddFolderRequested: folderDialog.open()
         coverHero: root.zooming
         onPlayRequested: function(path, fromHero) { root.playFromHome(path, fromHero) }
     }
@@ -318,6 +320,11 @@ Item {
                       "Tous les fichiers (*)"]
         onAccepted: root.openFile(selectedFile.toString())
     }
+    FolderDialog {
+        id: folderDialog
+        title: "Ajouter un dossier à la bibliothèque"
+        onAccepted: medialib.addFolder(selectedFolder.toString())
+    }
     FileDialog {
         id: subDialog
         title: "Ajouter des sous-titres"
@@ -329,6 +336,7 @@ Item {
     Keys.onPressed: function(e) {
         const ctrl = e.modifiers & Qt.ControlModifier
         if (e.key === Qt.Key_O && ctrl) { openDialog.open(); e.accepted = true; return }
+        if (page === "home" && e.key === Qt.Key_Escape && home.closeShow()) { e.accepted = true; return }
         if (page !== "player" || !player.available) return
         const pv = playerView
         let done = true
@@ -352,6 +360,10 @@ Item {
             break
         default: done = false
         }
-        if (done) { e.accepted = true; pv.wake() }
+        if (done) {
+            e.accepted = true
+            // son au clavier : seulement le pourcentage, jamais les commandes
+            if (e.key !== Qt.Key_Up && e.key !== Qt.Key_Down && e.key !== Qt.Key_M) pv.wake()
+        }
     }
 }

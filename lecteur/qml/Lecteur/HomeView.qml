@@ -5,6 +5,7 @@ import QtQuick
 Item {
     id: home
     signal openRequested()
+    signal addFolderRequested()
     signal playRequested(string path, bool fromHero)
     signal revealRows()                   // entree en cascade des lignes (MOTION.md 3.15)
     property bool coverHero: false        // zoom en cours : l'image video recouvre la vignette
@@ -12,6 +13,14 @@ Item {
     readonly property bool hasHero: library.resumeItem !== null && library.resumeItem !== undefined
 
     function clamp(a, v, b) { return Math.max(a, Math.min(v, b)) }
+    function wheel(shelf, ev) {
+        const dx = ev.pixelDelta.x || ev.angleDelta.x, dy = ev.pixelDelta.y || ev.angleDelta.y
+        if (Math.abs(dx) > Math.abs(dy))
+            shelf.contentX = clamp(0, shelf.contentX - dx, Math.max(0, shelf.contentWidth - shelf.width))
+        else
+            flick.contentY = clamp(0, flick.contentY - dy, Math.max(0, flick.contentHeight - flick.height))
+        ev.accepted = true
+    }
     function fmt(ms) {
         let s = Math.max(0, Math.floor((ms || 0) / 1000))
         const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60
@@ -66,6 +75,25 @@ Item {
                     lineHeight: 1.05
                 }
                 Item {
+                    id: folderBtn
+                    objectName: "folderBtn"
+                    anchors.right: openBtn.left
+                    anchors.rightMargin: 8
+                    anchors.bottom: title.bottom
+                    visible: !home.narrow
+                    width: flab.implicitWidth + 32; height: 40
+                    Rectangle {
+                        anchors.fill: parent; radius: 20; color: Theme.ink
+                        opacity: fma2.containsMouse ? 0.10 : 0.05
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+                    }
+                    Label { id: flab; anchors.centerIn: parent; text: "Ajouter un dossier…"; font.pixelSize: 14; weight: 600; color: Theme.dim }
+                    MouseArea { id: fma2; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: home.addFolderRequested() }
+                    PressScale { target: folderBtn; pressed: fma2.pressed; depth: 0.96 }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Ajouter un dossier à la bibliothèque"
+                }
+                Item {
                     id: openBtn
                     objectName: "openBtn"
                     anchors.right: parent.right
@@ -87,7 +115,7 @@ Item {
             // etat vide : la vraie liste est vide, on le dit simplement
             Column {
                 id: emptyCol
-                visible: library.empty
+                visible: library.empty && !medialib.hasAny
                 width: Math.min(parent.width, 560)
                 spacing: 10
                 property real rise: 0
@@ -198,6 +226,135 @@ Item {
                 Accessible.name: hero.it ? "Reprendre " + hero.it.name : ""
             }
 
+            // Series (ref. Infuse / app Apple TV : rayon d'affiches qui defile de cote)
+            Label {
+                id: showsLabel
+                visible: medialib.shows.length > 0; text: "Séries"; weight: 600; color: Theme.dim; height: 21 + 12; verticalAlignment: Text.AlignTop
+                property real rise: 0
+                transform: Translate { y: showsLabel.rise }
+                Reveal { target: showsLabel; rank: home.hasHero ? 2 : 0; page: home }
+            }
+            ListView {
+                id: showsShelf
+                objectName: "showsShelf"
+                visible: medialib.shows.length > 0
+                x: -10
+                width: parent.width + 20 + home.side - 10
+                readonly property real posterW: home.narrow ? 132 : home.clamp(140, home.width * 0.12, 180)
+                height: posterW * 1.5 + 20 + 50 + 14
+                orientation: ListView.Horizontal
+                spacing: 4
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: medialib.shows
+                property real rise: 0
+                transform: Translate { y: showsShelf.rise }
+                // molette verticale : fait defiler la PAGE, pas le rayon (le rayon garde le geste horizontal)
+                WheelHandler {
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(ev) { home.wheel(showsShelf, ev) }
+                }
+                Reveal { target: showsShelf; rank: home.hasHero ? 3 : 1; page: home }
+                delegate: Item {
+                    id: sh
+                    width: showsShelf.posterW + 20; height: showsShelf.height
+                    Rectangle {
+                        width: parent.width; height: parent.height - 20
+                        radius: 16; color: Theme.ink
+                        opacity: shma.pressed ? 0.10 : shma.containsMouse ? 0.06 : 0
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+                    }
+                    RoundImage {
+                        x: 10; y: 10
+                        width: showsShelf.posterW; height: showsShelf.posterW * 1.5
+                        radius: 10
+                        ring1A: 0.08; ring2A: 0
+                        fill: "#1A1816"
+                        source: modelData.poster
+                    }
+                    Column {
+                        x: 10; y: 10 + showsShelf.posterW * 1.5 + 10
+                        width: showsShelf.posterW
+                        Label { width: parent.width; text: modelData.name; weight: 600; elide: Text.ElideRight }
+                        Label { width: parent.width; font.pixelSize: 13; color: Theme.faint; tabular: true
+                                text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") }
+                    }
+                    MouseArea { id: shma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: home.openShow(modelData.key) }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.name
+                }
+            }
+
+            // Films
+            Label {
+                id: filmsLabel
+                visible: medialib.films.length > 0; text: "Films"; weight: 600; color: Theme.dim; height: 21 + 12; verticalAlignment: Text.AlignTop
+                property real rise: 0
+                transform: Translate { y: filmsLabel.rise }
+                Reveal { target: filmsLabel; rank: home.hasHero ? 4 : 2; page: home }
+            }
+            ListView {
+                id: filmsShelf
+                objectName: "filmsShelf"
+                visible: medialib.films.length > 0
+                x: -10
+                width: parent.width + 20 + home.side - 10
+                readonly property real thumbW: home.narrow ? 220 : home.clamp(240, home.width * 0.2, 300)
+                height: thumbW * 9 / 16 + 20 + 50 + 14
+                orientation: ListView.Horizontal
+                spacing: 4
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: medialib.films
+                property real rise: 0
+                transform: Translate { y: filmsShelf.rise }
+                // molette verticale : fait defiler la PAGE, pas le rayon (le rayon garde le geste horizontal)
+                WheelHandler {
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: function(ev) { home.wheel(filmsShelf, ev) }
+                }
+                Reveal { target: filmsShelf; rank: home.hasHero ? 5 : 3; page: home }
+                delegate: Item {
+                    width: filmsShelf.thumbW + 20; height: filmsShelf.height
+                    Rectangle {
+                        width: parent.width; height: parent.height - 20
+                        radius: 16; color: Theme.ink
+                        opacity: fma.pressed ? 0.10 : fma.containsMouse ? 0.06 : 0
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+                    }
+                    RoundImage {
+                        id: fthumb
+                        x: 10; y: 10
+                        width: filmsShelf.thumbW; height: filmsShelf.thumbW * 9 / 16
+                        radius: 10
+                        ring1A: 0.08; ring2A: 0
+                        fill: "#1A1816"
+                        source: modelData.thumb
+                        opacity: modelData.finished ? 0.55 : 1
+                        Item {
+                            visible: modelData.progress > 0
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            anchors.leftMargin: 12; anchors.rightMargin: 12; anchors.bottomMargin: 10
+                            height: 3
+                            Rectangle { anchors.fill: parent; radius: 1.5; color: "#4DFFFFFF" }
+                            Rectangle { width: parent.width * modelData.progress; height: 3; radius: 1.5; color: Theme.ink }
+                        }
+                    }
+                    Column {
+                        x: 10; y: 10 + fthumb.height + 10
+                        width: filmsShelf.thumbW
+                        Label { width: parent.width; text: modelData.title; weight: 600; elide: Text.ElideRight }
+                        Label { width: parent.width; font.pixelSize: 13; color: Theme.faint; tabular: true
+                                text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.fmt(modelData.duration) : "") }
+                    }
+                    MouseArea { id: fma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: home.playRequested(modelData.path, false) }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: modelData.title
+                }
+            }
+
             // Recents
             Label {
                 id: recLabel
@@ -254,4 +411,47 @@ Item {
     }
 
     WindowButtons { anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8 }
+
+    // fiche d'une serie, posee par-dessus l'accueil : elle reste ouverte quand on revient du lecteur
+    property bool showOpen: false
+    function openShow(k) {
+        series.load(k)
+        showOpen = true
+        seriesIn.restart()
+    }
+    function closeShow() {
+        if (!showOpen) return false
+        showOpen = false
+        seriesOut.restart()
+        return true
+    }
+    SeriesView {
+        id: series
+        objectName: "series"
+        width: parent.width; height: parent.height
+        visible: false
+        opacity: 0
+        onBackRequested: home.closeShow()
+        onPlayRequested: function(path) { home.playRequested(path, false) }
+    }
+    // entree : glisse de 24 px depuis la droite en apparaissant (pousser une page, NavigationStack) ;
+    // sortie : l'inverse, plus courte
+    ParallelAnimation {
+        id: seriesIn
+        PropertyAction { target: series; property: "visible"; value: true }
+        NumberAnimation { target: series; property: "opacity"; from: 0; to: 1; duration: Motion.reduced ? Motion.reducedFade : Motion.mid
+                          easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut }
+        NumberAnimation { target: series; property: "x"; from: Motion.reduced ? 0 : 24; to: 0; duration: Motion.reduced ? 0 : Motion.slow
+                          easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut }
+    }
+    SequentialAnimation {
+        id: seriesOut
+        ParallelAnimation {
+            NumberAnimation { target: series; property: "opacity"; to: 0; duration: Motion.reduced ? Motion.reducedFade : Motion.fast
+                              easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut }
+            NumberAnimation { target: series; property: "x"; to: Motion.reduced ? 0 : 16; duration: Motion.reduced ? 0 : Motion.fast
+                              easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut }
+        }
+        PropertyAction { target: series; property: "visible"; value: false }
+    }
 }

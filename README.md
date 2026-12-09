@@ -21,6 +21,8 @@ Pour en faire le lecteur par défaut, voir [plus bas](#lecteur-par-défaut).
 - Volume jusqu'à 200 %, comme VLC.
 - Les commandes disparaissent après une seconde sans bouger la souris.
 - Plein écran bord à bord, fenêtre sans cadre, mini-fenêtre, reprise là où on s'était arrêté.
+- Bibliothèque : les dossiers de vidéos sont rangés en séries (affiche, saisons, épisodes avec titre et résumé, tirés de TVmaze) et en films. Le bouton « Lecture » reprend à l'épisode en cours.
+- Le son au clavier (flèches haut et bas) n'affiche que le pourcentage, sans faire revenir les commandes.
 
 ## Installer depuis le code
 
@@ -63,3 +65,5 @@ Windows ne laisse pas un programme se déclarer lui-même lecteur par défaut. L
 ## Licences
 
 Code de WatchTheHeck : MIT (voir [LICENSE](LICENSE)). Polices Inter et Instrument Sans : SIL Open Font License, fichiers dans `lecteur/assets/fonts`. VLC, python-vlc et Qt/PySide6 gardent leurs propres licences (LGPL) et ne sont pas inclus dans le code de ce dépôt. La version à télécharger embarque libVLC (LGPL 2.1, licence dans `vlc/COPYING.txt`, code source sur [code.videolan.org](https://code.videolan.org/videolan/vlc)), Qt/PySide6 (LGPL 3) et FFmpeg ([ffmpeg.org](https://ffmpeg.org/legal.html)).
+
+Affiches, titres et résumés des séries : [TVmaze](https://www.tvmaze.com), sous licence CC BY-SA 4.0.

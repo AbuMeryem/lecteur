@@ -48,14 +48,16 @@ def build_context(headless):
         mute = (headless and os.environ.get("LECTEUR_SON_REEL") != "1") or os.environ.get("LECTEUR_MUET") == "1"
         player = Player(vlc, info, library, settings, thumbs, mute_output=mute)
         bridge = player.bridge
+    from .medialib import MediaLib
+    medialib = MediaLib(settings, library)
     return {"settings": settings, "library": library, "thumbs": thumbs, "prefs": prefs, "player": player,
-            "videoBridge": bridge}
+            "videoBridge": bridge, "medialib": medialib}
 
 
 def setup_engine(engine, ctx, fenetre):
     engine.addImportPath(paths.QML_DIR)
     rc = engine.rootContext()
-    for k in ("player", "videoBridge", "library", "thumbs", "prefs"):
+    for k in ("player", "videoBridge", "library", "thumbs", "prefs", "medialib"):
         rc.setContextProperty(k, ctx[k])
     rc.setContextProperty("fenetre", fenetre)
 
@@ -221,6 +223,7 @@ def main(argv=None):
         call(root, "openFile", os.path.abspath(files[0]))
     else:
         ctx["library"].ensure_resume_thumb()
+    ctx["medialib"].refresh()          # bibliotheque : analyse des dossiers en arriere-plan
     code = app.exec()
     import shiboken6
     shiboken6.delete(view)        # interface detruite avant les objets Python qu'elle lit

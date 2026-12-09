@@ -59,15 +59,15 @@ Item {
         osd((ms > 0 ? "+" : "−") + Math.abs(ms / 1000) + " s")
         wake()
     }
+    // le son au clavier n'affiche QUE le pourcentage en haut a droite, sans reveiller les commandes
+    // (ref. Apple TV / IINA : la touche de volume ne fait pas surgir l'interface de lecture)
     function volumeBy(d) {
         player.setVolume(player.volume + d)
         osd("Son " + Math.round(player.volume * 100) + " %")
-        wake()
     }
     function toggleMute() {
         player.toggleMute()
         osd(player.muted ? "Son coupé" : "Son " + Math.round(player.volume * 100) + " %")
-        wake()
     }
     readonly property var speeds: [0.5, 0.75, 1, 1.25, 1.5, 2]
     function speedLabel(s) { return String(s).replace(".", ",") + "×" }
@@ -100,9 +100,19 @@ Item {
     property bool morphing: false                    // controles caches pendant le changement
     property bool morphArmed: false                  // en attente du nouveau cadre de fenetre
     readonly property real morphP: morphSpring.value // 0 = ancien cadre, 1 = place finale
-    readonly property real m_s0: (morphFrom.width > 0 && videoRect.width > 0) ? morphFrom.width / videoRect.width : 1
-    readonly property real m_tx0: (win && morphFrom.width > 0) ? morphFrom.x - win.x - videoRect.x * m_s0 : 0
-    readonly property real m_ty0: (win && morphFrom.width > 0) ? morphFrom.y - win.y - videoRect.y * m_s0 : 0
+    readonly property real m_sRaw: (morphFrom.width > 0 && videoRect.width > 0) ? morphFrom.width / videoRect.width : 1
+    // Fenetre qui RETRECIT (sortie du plein ecran) : l'ancien cadre deborde de la nouvelle fenetre, l'image
+    // partirait zoomee et coupee. On part au plus de « l'image remplit la fenetre », centree, puis elle se pose.
+    readonly property real m_cover: (videoRect.width > 0 && videoRect.height > 0)
+                                    ? Math.max(pv.width / videoRect.width, pv.height / videoRect.height) : 1
+    readonly property bool m_clamp: m_sRaw > m_cover
+    readonly property real m_s0: m_clamp ? m_cover : m_sRaw
+    readonly property real m_tx0: !(win && morphFrom.width > 0) ? 0
+                                  : m_clamp ? (pv.width - videoRect.width * m_s0) / 2 - videoRect.x * m_s0
+                                  : morphFrom.x - win.x - videoRect.x * m_s0
+    readonly property real m_ty0: !(win && morphFrom.width > 0) ? 0
+                                  : m_clamp ? (pv.height - videoRect.height * m_s0) / 2 - videoRect.y * m_s0
+                                  : morphFrom.y - win.y - videoRect.y * m_s0
     readonly property real morphScale: 1 + (m_s0 - 1) * (1 - morphP)
     readonly property real morphX: m_tx0 * (1 - morphP)
     readonly property real morphY: m_ty0 * (1 - morphP)
@@ -429,9 +439,13 @@ Item {
         Item {
             id: osdBox
             property bool on: false
+            parent: pv                       // hors des commandes : visible meme quand elles sont masquees
+            z: 60
+            visible: !pv.pip
             anchors.right: parent.right
             anchors.rightMargin: pv.sideM
-            y: 18 + 48 + 12
+            // sous la capsule quand les commandes sont la, sinon tout en haut a droite
+            y: pv.controlsUp ? 18 + 48 + 12 : 22
             width: osdLabel.implicitWidth; height: osdLabel.implicitHeight
             property real dy: -4
             transform: Translate { y: osdBox.dy }
