@@ -4,6 +4,12 @@ Un lecteur vidéo pour Windows, sobre et fluide, dans l'esprit de l'app TV d'App
 
 Le dépôt contient aussi un petit module Windhawk qui remplace l'indicateur de volume de Windows 11 par une pilule discrète dans le coin de l'écran (dossier [`windhawk-volume-discret`](windhawk-volume-discret)).
 
+## Télécharger
+
+Prendre `Lecteur-windows-x64.zip` dans la [dernière version](https://github.com/AbuMeryem/lecteur/releases/latest), le décompresser où l'on veut, lancer `Lecteur.exe`. Rien d'autre à installer : le moteur de VLC est inclus, VLC peut être désinstallé.
+
+Pour en faire le lecteur par défaut, voir [plus bas](#lecteur-par-défaut).
+
 ## Ce que fait Lecteur
 
 - Choisit seul la version originale et les sous-titres français complets. Si le film n'a pas de version originale, il n'affiche que les sous-titres forcés.
@@ -16,7 +22,7 @@ Le dépôt contient aussi un petit module Windhawk qui remplace l'indicateur de 
 
 ## Installer depuis le code
 
-Il faut Windows 10 ou 11, [VLC 3](https://www.videolan.org/vlc/) en 64 bits et Python 3.12 ou plus récent.
+Il faut Windows 10 ou 11, [VLC 3](https://www.videolan.org/vlc/) en 64 bits (seulement pour construire : son moteur est ensuite copié dans l'appli) et Python 3.12 ou plus récent.
 
 ```
 cd lecteur
@@ -29,7 +35,12 @@ Pour fabriquer l'appli (`dist\Lecteur\Lecteur.exe`) :
 
 ```
 .venv\Scripts\python -m PyInstaller lecteur.spec --noconfirm
+.venv\Scripts\python tools\embarquer_vlc.py dist\Lecteur
 ```
+
+La deuxième commande copie le moteur de VLC (123 Mo) à côté de `Lecteur.exe` : l'appli marche alors sur un PC sans VLC.
+
+## Lecteur par défaut
 
 Pour proposer Lecteur dans « Ouvrir avec » et dans Paramètres > Applications par défaut :
 
@@ -49,4 +60,4 @@ Windows ne laisse pas un programme se déclarer lui-même lecteur par défaut. L
 
 ## Licences
 
-Code de Lecteur : MIT (voir [LICENSE](LICENSE)). Polices Inter et Instrument Sans : SIL Open Font License, fichiers dans `lecteur/assets/fonts`. VLC, python-vlc et Qt/PySide6 gardent leurs propres licences (LGPL) et ne sont pas inclus dans ce dépôt.
+Code de Lecteur : MIT (voir [LICENSE](LICENSE)). Polices Inter et Instrument Sans : SIL Open Font License, fichiers dans `lecteur/assets/fonts`. VLC, python-vlc et Qt/PySide6 gardent leurs propres licences (LGPL) et ne sont pas inclus dans le code de ce dépôt. La version à télécharger embarque libVLC (LGPL 2.1, licence dans `vlc/COPYING.txt`, code source sur [code.videolan.org](https://code.videolan.org/videolan/vlc)), Qt/PySide6 (LGPL 3) et FFmpeg ([ffmpeg.org](https://ffmpeg.org/legal.html)).

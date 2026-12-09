@@ -22,6 +22,9 @@ def _candidates():
     if env:
         yield env
         return
+    # moteur embarque a cote de Lecteur.exe (tools/embarquer_vlc.py) : l'appli marche sans VLC installe
+    if getattr(sys, "frozen", False):
+        yield os.path.join(os.path.dirname(sys.executable), "vlc")
     try:
         import winreg
         for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):

@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 # Construction : ..\.venv\Scripts\python.exe -m PyInstaller lecteur.spec --noconfirm --distpath ..\dist --workpath ..\build
-# Mode dossier, sans console. libVLC n'est PAS embarque : l'appli utilise le VLC installe sur le PC.
+# Mode dossier, sans console. Moteur libVLC : a embarquer ensuite avec toolsembarquer_vlc.py (sinon, VLC installe).
 import os
 import imageio_ffmpeg
 
