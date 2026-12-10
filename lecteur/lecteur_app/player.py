@@ -13,7 +13,10 @@ from .video import VideoBridge
 # --sub-language=none : VLC ne choisit JAMAIS seul une piste de sous-titres (sinon il prend la piste "default"
 # du fichier, ex. "FR Forced", et l'incruste dans l'image en plus de notre texte). Le choix vient de _apply_defaults.
 VLC_ARGS = ["--ignore-config", "--no-video-title-show", "--no-osd", "--no-sub-autodetect-file", "--no-snapshot-preview",
-            "--no-media-library", "--quiet", "--no-lua", "--avcodec-hw=any", "--sub-language=none"]
+            "--no-media-library", "--quiet", "--no-lua", "--avcodec-hw=any", "--sub-language=none",
+            # le decodeur ecrit dans sa propre memoire, pas dans le reservoir d'images de VLC : sinon, en HEVC,
+            # ses fils peuvent occuper les 45 images et la video reste figee pour toujours (vidage du 10/12)
+            "--no-avcodec-dr"]
 
 
 def _dec(b):
@@ -327,6 +330,20 @@ class Player(QObject):
         self._map_spu()
 
     # ------------------------------------------------------------------ boucle d'etat
+    def _watch_stall(self):
+        """Filet : en lecture, plus aucune image depuis 2,5 s alors que la video en envoyait -> on relance
+        le decodage a la position courante (VLC vide ses decodeurs et libere ses images)."""
+        if self._state != "playing" or self.bridge.frames_in == 0 or not self.bridge.last_frame_t:
+            return
+        now = time.perf_counter()
+        if now - self.bridge.last_frame_t < 2.5 or now - getattr(self, "_stall_fix_t", 0) < 6:
+            return
+        self._stall_fix_t = now
+        t = self.mp.get_time()
+        print(time.strftime("%Y-%m-%d %H:%M:%S"), "image figee depuis %.1f s a %d ms : relance du decodage" % (now - self.bridge.last_frame_t, t), flush=True)
+        if t > 0:
+            self.mp.set_time(t)
+
     def _poll(self):
         if not self._path or self._state == "error":
             return
@@ -353,6 +370,7 @@ class Player(QObject):
                 if not self.mute_output:
                     QTimer.singleShot(400, self._check_session)
             self.stateChanged.emit()
+        self._watch_stall()
         if self.first_frame_ms is None and self.bridge.frames_in > 0:
             self.first_frame_ms = round((time.perf_counter() - self._t_opened) * 1000)
         t, ln = self.mp.get_time(), self.mp.get_length()

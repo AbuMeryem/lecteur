@@ -9,7 +9,7 @@ import ctypes
 import os
 from ctypes import wintypes
 
-from PySide6.QtCore import QObject, Property, QRect, QSize, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Property, QRect, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QWindow
 from PySide6.QtQuick import QQuickView
 
@@ -325,6 +325,11 @@ class WindowControl(QObject):
             self.view.showFullScreen()
         else:
             self.view.fullscreen = False
+            # Windows anime la remise en « agrandie » depuis le petit rectangle normal (la fenetre
+            # retrecit puis regrossit) et la restauration : on coupe ses transitions le temps de la
+            # sortie, c'est notre animation de l'image qui fait le mouvement (comme a l'entree).
+            self._transitions(False)
+            QTimer.singleShot(700, lambda: self._transitions(True))
             if self._was_max and self._native_restore_max():
                 pass
             elif self._was_max:
@@ -332,6 +337,15 @@ class WindowControl(QObject):
             else:
                 self.view.showNormal()
             self.view.apply_native_style()
+
+    def _transitions(self, on):
+        if os.name != "nt" or self.view is None:
+            return
+        try:
+            off = ctypes.c_int(0 if on else 1)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(int(self.view.winId()), 3, ctypes.byref(off), 4)  # DWMWA_TRANSITIONS_FORCEDISABLED
+        except Exception:
+            pass
 
     def _placement_normal(self):
         """Rectangle « normal » de la fenetre (celui retrouve en la restaurant), meme agrandie."""

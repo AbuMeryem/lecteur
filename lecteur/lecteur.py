@@ -14,6 +14,9 @@ elif sys.stderr is None or sys.stdout is None:      # exe sans console : journal
     sys.stdout = sys.stdout or log
     sys.stderr = sys.stderr or log
 
+import time  # noqa: E402
+print("--- lancement", time.strftime("%Y-%m-%d %H:%M:%S"), flush=True)
+
 from lecteur_app import gpu  # noqa: E402
 
 _gpu = gpu.choose()                                 # carte de rendu, avant toute fenetre (voir gpu.py)

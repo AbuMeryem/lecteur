@@ -95,6 +95,51 @@ def _frame_meter(view, app):
     return t
 
 
+def watch_hangs(app, view=None):
+    """Si l'interface se fige plus de 5 s, ecrit dans le journal ou chaque fil est bloque (une fois par blocage)."""
+    import faulthandler, threading, time
+    from PySide6.QtCore import QTimer
+    beat = [time.monotonic()]
+    t = QTimer(app)
+    t.setInterval(500)
+    t.timeout.connect(lambda: beat.__setitem__(0, time.monotonic()))
+    t.start()
+    app._hang_timer = t
+    # fil de dessin : heure de la derniere image affichee (emis depuis ce fil, connexion directe)
+    drawn = [time.monotonic()]
+    if view is not None:
+        from PySide6.QtCore import Qt as _Qt
+        view.frameSwapped.connect(lambda: drawn.__setitem__(0, time.monotonic()), _Qt.ConnectionType.DirectConnection)
+        view.sceneGraphError.connect(lambda e, m: print(time.strftime("%Y-%m-%d %H:%M:%S"), "erreur de rendu :", e, m, flush=True))
+
+    def watch():
+        dumped = False
+        while True:
+            time.sleep(1)
+            late = time.monotonic() - beat[0]
+            if late > 5 and not dumped:
+                dumped = True
+                try:
+                    print(time.strftime("%Y-%m-%d %H:%M:%S"), "interface figee depuis %.0f s, piles des fils :" % late, flush=True)
+                    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+                    sys.stderr.flush()
+                except Exception:
+                    pass
+            # interface ET dessin figes 8 s (fil de dessin bloque, fermeture qui l'attend) :
+            # le processus resterait sans fenetre dans le Gestionnaire des taches -> arret d'office
+            if late > 8 and time.monotonic() - drawn[0] > 8:
+                try:
+                    print(time.strftime("%Y-%m-%d %H:%M:%S"), "interface et rendu figes : arret d'office", flush=True)
+                    faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+                    sys.stderr.flush()
+                finally:
+                    os._exit(3)
+            elif late < 2 and dumped:
+                dumped = False
+                print(time.strftime("%Y-%m-%d %H:%M:%S"), "interface de nouveau active", flush=True)
+    threading.Thread(target=watch, daemon=True, name="guet").start()
+
+
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     headless = bool(args.selftest)
@@ -209,9 +254,20 @@ def main(argv=None):
                 settings.set("fenetre", [g.x(), g.y(), g.width(), g.height()])
 
     def on_quit():
+        # filet : si l'arret du moteur video se bloque, le processus s'arrete quand meme (sinon il reste
+        # dans le Gestionnaire des taches, sans fenetre, et intercepte les fichiers ouverts ensuite)
+        import threading, time as _t
+        def guard():
+            _t.sleep(4)
+            try:
+                print("arret force : fermeture bloquee plus de 4 s", flush=True)
+            finally:
+                os._exit(0)
+        threading.Thread(target=guard, daemon=True).start()
         save_geometry()
         ctx["player"].shutdown()
     app.aboutToQuit.connect(on_quit)
+    watch_hangs(app, view)
     app.applicationStateChanged.connect(lambda s: ctx["prefs"].refresh())
 
     def open_files(lst):
@@ -227,4 +283,8 @@ def main(argv=None):
     code = app.exec()
     import shiboken6
     shiboken6.delete(view)        # interface detruite avant les objets Python qu'elle lit
-    return code
+    try:
+        sys.stdout.flush(); sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(code)                # pas de fin d'interpreteur : libVLC / fils restants ne peuvent plus la bloquer
