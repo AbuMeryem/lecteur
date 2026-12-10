@@ -147,9 +147,12 @@ class Library(QObject):
         }
 
     def _resume_item(self):
+        # la DERNIERE video ouverte, si elle n'est pas finie (meme lancee 4 s puis fermee) : sinon « Reprendre »
+        # ressortait un vieil episode entame au lieu de celui qu'on vient de commencer
         for it in self._visible():
-            if it.get("position", 0) >= RESUME_MIN_MS and not it.get("finished"):
+            if not it.get("finished"):
                 return it
+            return None
         return None
 
     @Property("QVariant", notify=changed)
