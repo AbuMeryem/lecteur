@@ -64,6 +64,7 @@ class Player(QObject):
         self._seekable = True
         self._vol = float(settings.get("volume", 0.8))
         self._muted = bool(settings.get("muted", False))
+        self._gate = False              # son coupe le temps que l'amplification > 100 % prenne (voir open)
         self._rate = 1.0
         self._loop = False
         self._audio = []
@@ -274,6 +275,12 @@ class Player(QObject):
         self.mp.set_rate(1.0)
         self._state = "opening"
         self._apply_volume()          # avant le 1er echantillon : jamais une fraction de seconde au mauvais volume
+        # Au-dela de 100 %, VLC amplifie lui-meme, et cette amplification demandee avant le demarrage du son est
+        # perdue : le debut partait a 100 % puis sautait au vrai niveau (10/12). On coupe (la coupure, elle, est
+        # tenue par Windows des maintenant) jusqu'au 1er paquet de son joue, puis on reapplique et on rouvre.
+        self._gate = self._vol > 1.0 and not self._muted and not self.mute_output
+        if self._gate:
+            self.mp.audio_set_mute(True)
         self.mp.play()
         # sous-titres voisins : texte dessine par nous, ASS confie a VLC (rendu fidele du style)
         for sp in subtitles.neighbours(path):
@@ -347,6 +354,8 @@ class Player(QObject):
     def _poll(self):
         if not self._path or self._state == "error":
             return
+        if self._gate:
+            self._open_gate()
         st = str(self.mp.get_state()).split(".")[-1]
         old = self._state
         if st in ("Playing",):
@@ -445,10 +454,23 @@ class Player(QObject):
         if audiosession.repair(self._vol):
             self._apply_volume()
 
+    def _open_gate(self):
+        """Rouvre le son des que le 1er paquet est joue (amplification enfin acceptee), ou au bout de 3 s."""
+        played = 0
+        try:
+            stats = self.vlc.MediaStats()
+            if self.media is not None and self.media.get_stats(stats):
+                played = stats.played_abuffers
+        except Exception:
+            pass
+        if played > 0 or time.perf_counter() - self._t_opened > 3.0:
+            self._gate = False
+            self._apply_volume()
+
     def _apply_volume(self):
         v = int(round(self._vol * 100))
         self.mp.audio_set_volume(v)
-        self.mp.audio_set_mute(self._muted)
+        self.mp.audio_set_mute(self._muted or self._gate)
 
     # ------------------------------------------------------------------ pistes
     def _scan_tracks(self):
@@ -838,6 +860,7 @@ class Player(QObject):
         self._vol = v
         if self._muted and v > 0:
             self._muted = False
+        self._gate = False
         self._apply_volume()
         self.settings.set("volume", v)
         self.settings.set("muted", self._muted)
@@ -846,6 +869,7 @@ class Player(QObject):
     @Slot()
     def toggleMute(self):
         self._muted = not self._muted
+        self._gate = False
         self._apply_volume()
         self.settings.set("muted", self._muted)
         self.volumeChanged.emit()
