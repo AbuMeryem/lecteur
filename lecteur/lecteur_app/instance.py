@@ -30,8 +30,15 @@ def send_to_running(files, timeout_ms=800):
     s.write(json.dumps({"open": [os.path.abspath(f) for f in files]}).encode("utf-8") + b"\n")
     s.flush()
     s.waitForBytesWritten(timeout_ms)
+    # une ancienne copie bloquee (sans fenetre) peut encore tenir le canal : sans accuse de reception
+    # en 1,5 s, on ne lui confie pas le fichier, on ouvre une appli neuve
+    got = bytearray()
+    wait = 1500
+    while b"\n" not in got and s.waitForReadyRead(wait):
+        got.extend(bytes(s.readAll()))
+        wait = 300
     s.disconnectFromServer()
-    return True
+    return bytes(got).startswith(b"ok")
 
 
 class InstanceServer(QObject):
@@ -57,6 +64,8 @@ class InstanceServer(QObject):
                 if b"\n" in buf:
                     try:
                         msg = json.loads(bytes(buf).split(b"\n")[0].decode("utf-8"))
+                        c.write(b"ok\n")          # accuse de reception : cette fenetre est bien vivante
+                        c.flush()
                         self.openRequested.emit(list(msg.get("open", [])))
                     except Exception:
                         pass

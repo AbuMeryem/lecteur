@@ -95,6 +95,22 @@ def _frame_meter(view, app):
     return t
 
 
+def hard_exit(code=0):
+    """Arret immediat du processus, comme « Fin de tache ». os._exit passe par ExitProcess, qui reveille
+    chaque DLL (VLC, Direct3D, pilotes) : si l'une est bloquee, le processus reste en memoire pour toujours
+    (vu le 10/12 : 0,2 Mo, sans fenetre, interceptant les fichiers ouverts ensuite). TerminateProcess non."""
+    try:
+        sys.stdout.flush(); sys.stderr.flush()
+    except Exception:
+        pass
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.TerminateProcess(ctypes.c_void_p(k.GetCurrentProcess()), int(code) & 0xFFFFFFFF)
+    os._exit(code)
+
+
 def watch_hangs(app, view=None):
     """Si l'interface se fige plus de 5 s, ecrit dans le journal ou chaque fil est bloque (une fois par blocage)."""
     import faulthandler, threading, time
@@ -133,7 +149,7 @@ def watch_hangs(app, view=None):
                     faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
                     sys.stderr.flush()
                 finally:
-                    os._exit(3)
+                    hard_exit(3)
             elif late < 2 and dumped:
                 dumped = False
                 print(time.strftime("%Y-%m-%d %H:%M:%S"), "interface de nouveau active", flush=True)
@@ -262,7 +278,7 @@ def main(argv=None):
             try:
                 print("arret force : fermeture bloquee plus de 4 s", flush=True)
             finally:
-                os._exit(0)
+                hard_exit(0)
         threading.Thread(target=guard, daemon=True).start()
         save_geometry()
         ctx["player"].shutdown()
@@ -287,4 +303,4 @@ def main(argv=None):
         sys.stdout.flush(); sys.stderr.flush()
     except Exception:
         pass
-    os._exit(code)                # pas de fin d'interpreteur : libVLC / fils restants ne peuvent plus la bloquer
+    hard_exit(code)               # pas de fin d'interpreteur : libVLC / fils restants ne peuvent plus la bloquer
