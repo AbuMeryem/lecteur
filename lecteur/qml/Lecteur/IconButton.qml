@@ -9,6 +9,7 @@ Item {
     property bool alt: false
     property real iconSize: 22
     property bool expanded: false
+    property bool on: false            // interrupteur actif (boucle) : pastille blanche pleine
     property var glass: null           // capsule de verre parente (lueur)
     property string accessibleName
     readonly property bool hovered: ma.containsMouse
@@ -31,7 +32,7 @@ Item {
             anchors.fill: parent
             radius: 20
             color: "white"
-            opacity: b.expanded ? 0.18 : (ma.containsMouse ? 0.12 : 0)
+            opacity: b.on ? 0.92 : b.expanded ? 0.18 : (ma.containsMouse ? 0.12 : 0)
             Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
         }
         Icon {

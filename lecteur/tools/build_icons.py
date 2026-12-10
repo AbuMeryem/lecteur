@@ -1,5 +1,5 @@
 """Genere les icones SVG de l'appli a partir des symboles de la maquette (memes traces).
-Le texte "10" des icones de saut est converti en contours (Instrument Sans gras) pour ne dependre d'aucune police.
+Le chiffre "5" des icones de saut est converti en contours (Instrument Sans gras) pour ne dependre d'aucune police.
 Couleur : blanc de la maquette (#F7F5F3). Usage : python tools/build_icons.py"""
 import io
 import os
@@ -17,7 +17,7 @@ INK = "#F7F5F3"
 DARK = "#0C0B09"
 
 
-def ten_path():
+def digits_path(text):
     f = TTFont(FONT)
     f = instancer.instantiateVariableFont(f, {"wght": 700, "wdth": 100})
     gs = f.getGlyphSet()
@@ -25,7 +25,7 @@ def ten_path():
     upm = f["head"].unitsPerEm
     size, cx, base = 8.4, 12.0, 16.3
     s = size / upm
-    names = [cmap[ord(c)] for c in "10"]
+    names = [cmap[ord(c)] for c in text]
     adv = sum(gs[n].width for n in names)
     x = cx - adv * s / 2
     out = []
@@ -42,19 +42,28 @@ def svg(body):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">{body}</svg>\n'
 
 
+def loop(c):
+    return (f'<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '
+            f'd="M4.5 11.5V10a3.5 3.5 0 0 1 3.5-3.5h11.5M16.5 3.5l3 3-3 3'
+            f'M19.5 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4.5M7.5 20.5l-3-3 3-3"/>')
+
+
 def build():
     os.makedirs(OUT, exist_ok=True)
-    ten = ten_path()
+    ten = digits_path("5")       # sauts de 5 s (comme les fleches du clavier, 11/12)
     c = INK
     icons = {
         "play": f'<path fill="{c}" d="M7.2 4.6c0-1.2 1.3-1.9 2.3-1.3l10.3 6.4c1 .6 1 2 0 2.6L9.5 18.7c-1 .6-2.3-.1-2.3-1.3z"/>',
         "pause": f'<rect fill="{c}" x="6" y="4" width="4.2" height="16" rx="1.3"/><rect fill="{c}" x="13.8" y="4" width="4.2" height="16" rx="1.3"/>',
-        "back10": f'<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M12 5A8 8 0 1 1 5.07 9"/>'
+        "back5": f'<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M12 5A8 8 0 1 1 5.07 9"/>'
                   f'<path fill="{c}" stroke="{c}" stroke-width="1" stroke-linejoin="round" d="M8.4 5l4.2-2.8v5.6z"/>'
                   f'<path fill="{c}" d="{ten}"/>',
-        "fwd10": f'<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M12 5A8 8 0 1 0 18.93 9"/>'
+        "fwd5": f'<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M12 5A8 8 0 1 0 18.93 9"/>'
                  f'<path fill="{c}" stroke="{c}" stroke-width="1" stroke-linejoin="round" d="M15.6 5l-4.2-2.8v5.6z"/>'
                  f'<path fill="{c}" d="{ten}"/>',
+        # lecture en boucle (facon SF Symbols "repeat") ; variante sombre pour l'etat actif sur pastille blanche
+        "loop": loop(c),
+        "loop-on": loop(DARK),
         "cc": f'<rect x="3" y="5" width="18" height="14" rx="3.5" fill="none" stroke="{c}" stroke-width="1.8"/>'
               f'<path stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M7 12.5h6M15.5 12.5H17M7 15.5h2.5M12 15.5h5"/>',
         "audio": f'<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M5 10v4M9 7v10M13 4.5v15M17 8v8M21 11v2"/>',

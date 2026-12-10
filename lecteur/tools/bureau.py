@@ -106,7 +106,7 @@ def main():
         return res
 
     def main_hwnd():
-        ws = [x for x in windows() if x[1] > 100 and x[2] > 80]
+        ws = [x for x in windows() if (x[1] > 100 and x[2] > 80) or u.IsIconic(x[0])]   # reduite : 160x28
         return max(ws, key=lambda x: x[1] * x[2])[0] if ws else None
 
     t_end = time.time() + 30
@@ -147,7 +147,7 @@ def main():
     def capture(name):
         buf, ww, hh, res = grab()
         save(buf, ww, hh, name)
-        say(f"capture {name} {ww}x{hh} printwindow={res}")
+        say(f"capture {name} {ww}x{hh} printwindow={res} reduite={bool(u.IsIconic(h))} agrandie={bool(u.IsZoomed(h))} premier_plan={u.GetForegroundWindow() == h}")
 
     def dwm_state(tag):
         """Etat de la fenetre vu par Windows (le liseré DWM n'apparait pas dans PrintWindow)."""

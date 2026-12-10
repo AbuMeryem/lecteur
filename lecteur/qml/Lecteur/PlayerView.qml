@@ -524,8 +524,8 @@ Item {
             Row {
                 x: 4; y: 4; spacing: 2
                 IconButton {
-                    glass: playGlass; visible: !pv.narrow; icon: "back10"; iconSize: 26
-                    accessibleName: "Reculer de 10 secondes"; onClicked: pv.seekBy(-10000)
+                    glass: playGlass; visible: !pv.narrow; icon: "back5"; iconSize: 26
+                    accessibleName: "Reculer de 5 secondes"; onClicked: pv.seekBy(-5000)
                 }
                 IconButton {
                     id: ppBtn
@@ -537,8 +537,8 @@ Item {
                     onClicked: pv.togglePlay()
                 }
                 IconButton {
-                    glass: playGlass; visible: !pv.narrow; icon: "fwd10"; iconSize: 26
-                    accessibleName: "Avancer de 10 secondes"; onClicked: pv.seekBy(10000)
+                    glass: playGlass; visible: !pv.narrow; icon: "fwd5"; iconSize: 26
+                    accessibleName: "Avancer de 5 secondes"; onClicked: pv.seekBy(5000)
                 }
             }
         }
@@ -577,7 +577,7 @@ Item {
             x: pv.width - pv.sideM - width
             y: pv.height - pv.botM - 48
             height: 48
-            width: 4 + 4 * 40 + 3 * 2 + 4
+            width: 4 + 5 * 40 + 4 * 2 + 4
             Row {
                 x: 4; y: 4; spacing: 2
                 IconButton {
@@ -597,6 +597,15 @@ Item {
                     alt: player.muted || player.volume <= 0
                     accessibleName: "Couper le son (M)"
                     onClicked: pv.toggleMute()
+                }
+                // boucle visible d'un coup d'oeil (11/12) : pastille blanche et trace sombre quand elle est active
+                IconButton {
+                    id: loopBtn; glass: optGlass
+                    objectName: "loopBtn"
+                    icon: "loop"; altIcon: "loop-on"; on: player.loop
+                    alt: player.loop
+                    accessibleName: player.loop ? "Lecture en boucle activée" : "Lire en boucle"
+                    onClicked: pv.toggleLoop()
                 }
                 IconButton {
                     id: moreBtn; glass: optGlass; icon: "more"; expanded: pv.openMenu === "more"
@@ -783,7 +792,6 @@ Item {
                 }
                 Item { width: parent.width; height: 13
                     Rectangle { x: 10; y: 6; width: parent.width - 20; height: 1; color: "#1AFFFFFF" } }
-                MenuOption { label: "Lire en boucle"; checked: player.loop; onClicked: pv.toggleLoop() }
                 MenuOption { label: "Revenir au début"; checked: false
                              onClicked: { player.seek(0); pv.smoothTime = 0; closeLater.restart() } }
             }
@@ -935,10 +943,10 @@ Item {
             width: 132
             Row {
                 x: 4; y: 4; spacing: 2
-                IconButton { glass: pipGlass; icon: "back10"; iconSize: 26; accessibleName: "Reculer de 10 secondes"; onClicked: pv.seekBy(-10000) }
+                IconButton { glass: pipGlass; icon: "back5"; iconSize: 26; accessibleName: "Reculer de 5 secondes"; onClicked: pv.seekBy(-5000) }
                 IconButton { glass: pipGlass; icon: "play"; altIcon: "pause"; iconSize: 24; alt: player.playing
                              accessibleName: "Lecture ou pause"; onClicked: pv.togglePlay() }
-                IconButton { glass: pipGlass; icon: "fwd10"; iconSize: 26; accessibleName: "Avancer de 10 secondes"; onClicked: pv.seekBy(10000) }
+                IconButton { glass: pipGlass; icon: "fwd5"; iconSize: 26; accessibleName: "Avancer de 5 secondes"; onClicked: pv.seekBy(5000) }
             }
         }
         Glass {

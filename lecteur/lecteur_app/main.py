@@ -6,6 +6,15 @@ import sys
 from . import paths
 
 
+# fichiers de son seuls : ils se lisent en arriere-plan (fenetre reduite, sans prendre la main ; 11/12)
+AUDIO_EXT = {".mp3", ".flac", ".m4a", ".wav", ".ogg", ".oga", ".opus", ".aac", ".wma", ".aiff", ".aif",
+             ".ape", ".alac", ".mka", ".ac3", ".dts", ".mpc", ".wv"}
+
+
+def is_audio(path):
+    return os.path.splitext(path or "")[1].lower() in AUDIO_EXT
+
+
 def parse_args(argv):
     ap = argparse.ArgumentParser(prog="WatchTheHeck", add_help=True)
     ap.add_argument("fichier", nargs="?", help="video a ouvrir")
@@ -166,6 +175,7 @@ def main(argv=None):
         base = os.path.abspath(args.selftest)
         os.environ.setdefault("LECTEUR_DATA", os.path.join(base, "_donnees"))
         os.environ.setdefault("LECTEUR_CACHE", os.path.join(base, "_cache"))
+        os.environ.setdefault("LECTEUR_TAILLE_LIBRE", "1")
     from PySide6.QtCore import QCoreApplication, Qt, qInstallMessageHandler
     from PySide6.QtGui import QColor, QFont, QGuiApplication, QIcon
 
@@ -253,7 +263,20 @@ def main(argv=None):
         w, h = min(1280, int(scr.width() * 0.8)), min(760, int(scr.height() * 0.8))
         view.setGeometry(QRect(scr.x() + (scr.width() - w) // 2, scr.y() + (scr.height() - h) // 2, w, h))
     mesure = _frame_meter(view, app)
-    if settings.get("agrandie") or fill_work:
+    # toujours ouverte agrandie (11/12 : « etiree au maximum », comme toutes ses fenetres) ; la taille
+    # enregistree ne sert plus qu'au bouton « Restaurer ». LECTEUR_TAILLE_LIBRE=1 : essais a taille fixe.
+    audio_only = bool(files) and is_audio(files[0])
+    if audio_only and os.environ.get("LECTEUR_TAILLE_LIBRE") != "1":
+        if fill_work:
+            w, h = min(1280, int(scr.width() * 0.8)), min(760, int(scr.height() * 0.8))
+            view.setGeometry(QRect(scr.x() + (scr.width() - w) // 2, scr.y() + (scr.height() - h) // 2, w, h))
+        # reduite dans la barre des taches ; rouverte, elle revient agrandie
+        view.setProperty("_q_showWithoutActivating", True)      # Qt : SW_SHOWMINNOACTIVE, la main reste ailleurs
+        view.setWindowStates(Qt.WindowState.WindowMinimized)
+        view.show()
+        fen.restore_to_max()
+        view.setProperty("_q_showWithoutActivating", False)
+    elif os.environ.get("LECTEUR_TAILLE_LIBRE") != "1" or settings.get("agrandie") or fill_work:
         if fill_work:      # taille « restaurer » raisonnable, puis agrandie
             w, h = min(1280, int(scr.width() * 0.8)), min(760, int(scr.height() * 0.8))
             view.setGeometry(QRect(scr.x() + (scr.width() - w) // 2, scr.y() + (scr.height() - h) // 2, w, h))
@@ -261,6 +284,10 @@ def main(argv=None):
     else:
         view.show()
     view.apply_native_style()
+    if os.environ.get("LECTEUR_TAILLE_LIBRE") != "1" and not audio_only:
+        # s'ouvre en vrai plein ecran, comme un jeu (11/12) ; F ou Echap ramene a la fenetre agrandie
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, lambda: fen.setFullScreen(True))
 
     def save_geometry():
         if not fen.fullScreen and not fen.pip:
@@ -289,7 +316,8 @@ def main(argv=None):
     def open_files(lst):
         if lst:
             call(root, "openFile", os.path.abspath(lst[0]))
-        fen.activate()
+        if not (lst and is_audio(lst[0])):       # un son se lit sans voler la main
+            fen.activate()
     server.openRequested.connect(open_files)
     if files:
         call(root, "openFile", os.path.abspath(files[0]))

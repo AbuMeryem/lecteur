@@ -7,6 +7,7 @@ Le controleur `WindowControl` est expose a QML sous le nom `fenetre`. En mode sa
 il ne pilote aucune fenetre : il ne fait que basculer ses proprietes."""
 import ctypes
 import os
+import sys
 from ctypes import wintypes
 
 from PySide6.QtCore import QObject, Property, QRect, QSize, Qt, QTimer, Signal, Slot
@@ -357,6 +358,21 @@ class WindowControl(QObject):
         r = wp.rcNormalPosition
         return (r.left, r.top, r.right, r.bottom)
 
+    def restore_to_max(self):
+        """Fenetre reduite : la faire revenir AGRANDIE quand on la rouvre (et non a sa taille normale)."""
+        if os.name != "nt" or self.view is None:
+            return False
+        try:
+            hwnd = int(self.view.winId())
+            wp = WINDOWPLACEMENT(); wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+            user32.GetWindowPlacement(hwnd, ctypes.byref(wp))
+            wp.flags |= 2                                              # WPF_RESTORETOMAXIMIZED
+            wp.showCmd = 7                                             # SW_SHOWMINNOACTIVE : reste reduite, sans la main
+            return bool(user32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+        except Exception as e:
+            print("reduite-agrandie :", repr(e), file=sys.stderr, flush=True)
+            return False
+
     def _native_restore_max(self):
         """Plein ecran -> agrandie EN UNE FOIS. Qt repasse par la taille normale (une image en petit,
         le bureau visible autour) avant d'agrandir : on agrandit nous-memes, Qt suit par WM_SIZE."""
@@ -479,7 +495,10 @@ class WindowControl(QObject):
         if v is None:
             return
         if v.visibility() == QWindow.Visibility.Minimized:
-            v.showNormal()
+            try:                     # SW_RESTORE respecte « revenir agrandie » (showNormal la rapetissait)
+                ctypes.windll.user32.ShowWindow(int(v.winId()), 9)
+            except Exception:
+                v.showNormal()
         v.raise_()
         v.requestActivate()
         try:
