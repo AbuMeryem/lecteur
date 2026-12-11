@@ -383,12 +383,17 @@ class WindowControl(QObject):
             style = user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
             want = (style & ~0x80000000) | WS_THICKFRAME | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
             user32.SetWindowLongPtrW(hwnd, GWL_STYLE, want)          # WS_POPUP du plein ecran retire
+            # 11/12 : SetWindowPlacement sur la fenetre plein ecran (etat « normal » pour Windows) la posait
+            # d'abord a sa taille normale (1280x760, ~15 ms) puis l'agrandissait : la fenetre de derriere
+            # apparaissait un instant. On agrandit d'abord, puis on corrige la taille « Restaurer » une
+            # fois agrandie (SetWindowPlacement ne deplace alors plus rien).
+            user32.ShowWindow(hwnd, 3)                                 # SW_MAXIMIZE, direct
             wp = WINDOWPLACEMENT(); wp.length = ctypes.sizeof(WINDOWPLACEMENT)
             user32.GetWindowPlacement(hwnd, ctypes.byref(wp))
             wp.flags = 0
-            wp.showCmd = 3                                             # SW_SHOWMAXIMIZED
+            wp.showCmd = 3                                             # SW_SHOWMAXIMIZED (deja agrandie)
             wp.rcNormalPosition = wintypes.RECT(*self._normal_rect)
-            ok = bool(user32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+            ok = bool(user32.SetWindowPlacement(hwnd, ctypes.byref(wp))) and bool(user32.IsZoomed(hwnd))
             if ok:
                 self.view.setWindowStates(Qt.WindowState.WindowMaximized)   # Qt aligne son etat (deja agrandie)
             return ok
