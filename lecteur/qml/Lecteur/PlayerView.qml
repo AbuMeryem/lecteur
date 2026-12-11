@@ -129,14 +129,12 @@ Item {
         morphArmed = false
         morphFrom = Qt.rect(win.x + vr.x * s + morphX, win.y + vr.y * s + morphY, vr.width * s, vr.height * s)
         morphSpring.snap(0)            // identite a l'ecran tant que la fenetre n'a pas change
-        const up = uiLayer.opacity > 0.05 || pipLayer.opacity > 0.05
         morphing = true
-        // controles d'abord effaces (100 ms, comme le zoom 3.10), puis la fenetre change
-        if (up) { morphApply.fn = apply; morphApply.restart() }
-        else { morphArmed = true; morphFallback.restart(); apply() }
+        // 11/12 : plus d'attente. Attendre l'effacement des controles (100 ms) laissait l'image figee puis
+        // la faisait sauter (« saccade » a l'entree comme a la sortie) : les controles disparaissent dans
+        // la meme image (voir Fade : 0 ms pendant le morph) et la fenetre change tout de suite.
+        morphArmed = true; morphFallback.restart(); apply()
     }
-    Timer { id: morphApply; property var fn; interval: Motion.press
-            onTriggered: { pv.morphArmed = true; morphFallback.restart(); fn() } }
     // filet : si la fenetre ne change pas (deja dans l'etat voulu), on termine quand meme
     Timer { id: morphFallback; interval: 400; onTriggered: pv.morphGo() }
     function morphGo() {
@@ -364,7 +362,7 @@ Item {
         // 3.1 : entree 200 ms e-out, masquage auto 300 ms e-inout ; zoom / plein ecran : sortie en 100 ms
         Fade {
             target: uiLayer; on: pv.controlsUp
-            durationFor: function(on) { return on ? Motion.controlsIn : (pv.hideForZoom || pv.morphing) ? Motion.press : Motion.controlsOut }
+            durationFor: function(on) { return on ? Motion.controlsIn : pv.morphing ? 0 : pv.hideForZoom ? Motion.press : Motion.controlsOut }
         }
 
         // haut : titre a gauche, capsule PiP + plein ecran, boutons de fenetre
@@ -932,7 +930,7 @@ Item {
         enabled: pv.uiShown && !pv.morphing && !pv.pipStashed && !pv.pipDragging
         Fade {
             target: pipLayer; on: pv.uiShown && !pv.morphing && !pv.pipStashed && !pv.pipDragging
-            durationFor: function(on) { return on ? Motion.controlsIn : pv.morphing ? Motion.press : Motion.controlsOut }
+            durationFor: function(on) { return on ? Motion.controlsIn : pv.morphing ? 0 : Motion.controlsOut }
         }
         Glass {
             id: pipGlass
