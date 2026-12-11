@@ -206,6 +206,9 @@ def main(argv=None):
     icon = os.path.join(paths.ASSETS, "lecteur.ico")
     if os.path.isfile(icon):
         app.setWindowIcon(QIcon(icon))
+    if not headless:
+        from .raccourcis import refresh_shortcut_icons
+        refresh_shortcut_icons()            # nouvelle icone apres mise a jour : raccourcis relus par Windows
 
     ctx = build_context(headless)
     qml = os.path.join(paths.QML_DIR, "Main.qml")

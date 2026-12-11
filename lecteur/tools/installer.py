@@ -1,6 +1,6 @@
-"""Installe Lecteur pour l'utilisateur courant, sans droits administrateur et sans toucher l'appli par defaut :
-- raccourci « Lecteur » sur le Bureau ;
-- entree « Ouvrir avec > Lecteur » pour les formats video (HKCU, Applications\\Lecteur.exe + OpenWithList).
+"""Installe WatchTheHeck pour l'utilisateur courant, sans droits administrateur et sans toucher l'appli par defaut :
+- raccourci « WatchTheHeck » sur le Bureau et dans le menu Demarrer ;
+- entree « Ouvrir avec > WatchTheHeck » pour les formats video (HKCU, Applications\\Lecteur.exe + OpenWithList).
 Usage : python installer.py [chemin\\Lecteur.exe]   |   python installer.py --retirer"""
 import ctypes
 import os
@@ -22,11 +22,15 @@ def desktop():
     return os.path.expandvars(v)
 
 
-def shortcut(exe):
-    lnk = os.path.join(desktop(), "Lecteur.lnk")
+def start_menu():
+    return os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs")
+
+
+def shortcut(exe, folder):
+    lnk = os.path.join(folder, "WatchTheHeck.lnk")
     ps = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:L_LNK);"
           "$s.TargetPath=$env:L_EXE;$s.WorkingDirectory=$env:L_DIR;$s.IconLocation=$env:L_EXE+',0';"
-          "$s.Description='Lecteur video';$s.Save()")
+          "$s.Description='Lecteur video et audio WatchTheHeck';$s.Save()")
     env = dict(os.environ, L_LNK=lnk, L_EXE=exe, L_DIR=os.path.dirname(exe))
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], env=env, check=True,
                    creationflags=0x08000000)
@@ -40,9 +44,9 @@ def setv(path, name, value):
 
 
 def open_with(exe):
-    setv(APPKEY, "FriendlyAppName", "Lecteur")
+    setv(APPKEY, "FriendlyAppName", "WatchTheHeck")
     setv(APPKEY + r"\DefaultIcon", "", f'"{exe}",0')
-    setv(APPKEY + r"\shell\open", "FriendlyAppName", "Lecteur")
+    setv(APPKEY + r"\shell\open", "FriendlyAppName", "WatchTheHeck")
     setv(APPKEY + r"\shell\open\command", "", f'"{exe}" "%1"')
     for e in EXTS:
         setv(APPKEY + r"\SupportedTypes", e, "")
@@ -70,9 +74,11 @@ def remove():
     delete_tree(winreg.HKEY_CURRENT_USER, APPKEY)
     for e in EXTS:
         delete_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\{e}\OpenWithList\Lecteur.exe")
-    lnk = os.path.join(desktop(), "Lecteur.lnk")
-    if os.path.isfile(lnk):
-        os.remove(lnk)
+    for folder in (desktop(), start_menu()):
+        for name in ("WatchTheHeck.lnk", "Lecteur.lnk"):          # Lecteur.lnk : anciennes installations
+            lnk = os.path.join(folder, name)
+            if os.path.isfile(lnk):
+                os.remove(lnk)
     notify()
 
 
@@ -88,7 +94,8 @@ def main():
     exe = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else EXE
     if not os.path.isfile(exe):
         sys.exit(f"introuvable : {exe}")
-    print("raccourci :", shortcut(exe))
+    for folder in (desktop(), start_menu()):
+        print("raccourci :", shortcut(exe, folder))
     open_with(exe)
     print("Ouvrir avec : ok")
 
