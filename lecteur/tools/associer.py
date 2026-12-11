@@ -15,6 +15,10 @@ import winreg
 EXTS = ["mkv", "mp4", "m4v", "avi", "mov", "wmv", "webm", "flv", "f4v", "ts", "m2ts", "mts", "mpg", "mpeg",
         "vob", "ogv", "3gp", "3g2", "divx", "asf", "rm", "rmvb", "mxf", "m2v", "mpv", "hevc", "264", "265"]
 PROGID = "Lecteur.Video"
+# sons (11/12) : ouverts en arriere-plan (fenetre reduite, voir main.AUDIO_EXT)
+AUDIO_EXTS = ["mp3", "flac", "m4a", "wav", "ogg", "oga", "opus", "aac", "wma", "aiff", "aif", "ape", "alac",
+              "mka", "ac3", "dts", "mpc", "wv"]
+PROGID_AUDIO = "Lecteur.Audio"
 CAPS = r"Software\Lecteur\Capabilities"
 
 
@@ -34,22 +38,29 @@ def main():
     setv(H, rf"{cls}\{PROGID}\shell", "", "open")
     setv(H, rf"{cls}\{PROGID}\shell\open", "FriendlyAppName", "WatchTheHeck")
     setv(H, rf"{cls}\{PROGID}\shell\open\command", "", f'"{exe}" "%1"')
+    setv(H, rf"{cls}\{PROGID_AUDIO}", "", "Audio")
+    setv(H, rf"{cls}\{PROGID_AUDIO}", "FriendlyTypeName", "Audio")
+    setv(H, rf"{cls}\{PROGID_AUDIO}\DefaultIcon", "", f'"{exe}",0')
+    setv(H, rf"{cls}\{PROGID_AUDIO}\shell", "", "open")
+    setv(H, rf"{cls}\{PROGID_AUDIO}\shell\open", "FriendlyAppName", "WatchTheHeck")
+    setv(H, rf"{cls}\{PROGID_AUDIO}\shell\open\command", "", f'"{exe}" "%1"')
     # Applications\Lecteur.exe (liste « Ouvrir avec »)
     app = rf"{cls}\Applications\Lecteur.exe"
     setv(H, app, "FriendlyAppName", "WatchTheHeck")
     setv(H, rf"{app}\shell\open\command", "", f'"{exe}" "%1"')
     # Capabilities + RegisteredApplications (page « Applications par defaut »)
     setv(H, CAPS, "ApplicationName", "WatchTheHeck")
-    setv(H, CAPS, "ApplicationDescription", "Lecteur vidéo WatchTheHeck")
+    setv(H, CAPS, "ApplicationDescription", "Lecteur vidéo et audio WatchTheHeck")
     setv(H, CAPS, "ApplicationIcon", f'"{exe}",0')
-    for e in EXTS:
+    for e in EXTS + AUDIO_EXTS:
+        pid = PROGID_AUDIO if e in AUDIO_EXTS else PROGID
         setv(H, rf"{app}\SupportedTypes", f".{e}", "")
-        setv(H, rf"{CAPS}\FileAssociations", f".{e}", PROGID)
-        setv(H, rf"{cls}\.{e}\OpenWithProgids", PROGID, b"", winreg.REG_NONE)
+        setv(H, rf"{CAPS}\FileAssociations", f".{e}", pid)
+        setv(H, rf"{cls}\.{e}\OpenWithProgids", pid, b"", winreg.REG_NONE)
     setv(H, r"Software\RegisteredApplications", "Lecteur", CAPS)
     # previent l'Explorateur que les associations ont change
     ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
-    print("enregistre :", len(EXTS), "extensions ->", exe)
+    print("enregistre :", len(EXTS) + len(AUDIO_EXTS), "extensions ->", exe)
     if "--ouvrir" in sys.argv:
         subprocess.run(["explorer.exe", "ms-settings:defaultapps?registeredAppUser=Lecteur"])
 
