@@ -1,6 +1,6 @@
 """Icone WatchTheHeck : triangle de lecture en verre sur plaque noire (rendu choisi le 09/12, assets/icone-source.png).
-- 40 px et plus : l'image source, fond blanc retire (remplissage depuis les bords), plaque recentree ;
-- 16 a 32 px (barre des taches, explorateur) : le verre deviendrait une tache grise, on redessine la meme icone
+- 24 px et plus : l'image source, fond blanc retire (remplissage depuis les bords), plaque recentree ;
+- 16 et 20 px : le verre deviendrait une tache grise, on redessine la meme icone
   en vectoriel net (plaque noire, triangle clair aux coins adoucis), comme le font les icones d'Apple a 16 px.
 Ecrit assets/lecteur.ico (PNG 16..256), assets/lecteur.png (256) et une planche de controle."""
 import collections
@@ -14,7 +14,7 @@ from PySide6.QtGui import (QColor, QGuiApplication, QImage, QLinearGradient, QPa
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "..", "assets")
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
-SMALL = 40
+SMALL = 20                     # 24 px et plus : le verre (le menu Demarrer affiche du 24-32 px, 11/12)
 FILL = 0.90                    # la plaque occupe 90 % du carre (marges des icones Windows 11)
 
 

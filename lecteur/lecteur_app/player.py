@@ -16,7 +16,10 @@ VLC_ARGS = ["--ignore-config", "--no-video-title-show", "--no-osd", "--no-sub-au
             "--no-media-library", "--quiet", "--no-lua", "--avcodec-hw=any", "--sub-language=none",
             # le decodeur ecrit dans sa propre memoire, pas dans le reservoir d'images de VLC : sinon, en HEVC,
             # ses fils peuvent occuper les 45 images et la video reste figee pour toujours (vidage du 10/12)
-            "--no-avcodec-dr"]
+            "--no-avcodec-dr",
+            # image a qui il manque une reference (H.265 WEB) : le decodeur la sort grise a 50 %, 2-3 s jusqu'a
+            # l'image cle suivante (signale le 11/12). On ne montre pas les images abimees : la derniere bonne reste.
+            "--no-avcodec-corrupted"]
 
 
 def _dec(b):
