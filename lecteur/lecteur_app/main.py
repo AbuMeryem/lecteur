@@ -221,7 +221,9 @@ def main(argv=None):
         host = HeadlessHost(w, h, args.dpr)
         fen = WindowControl(None)
         setup_engine(host.engine, ctx, fen)
+        qInstallMessageHandler(None)            # chargement : voir plus bas (view.setSource)
         root = host.load(qml)
+        qInstallMessageHandler(qt_message)
         test = selftest.Runner(app, host, root, ctx, fen, args)
         app.aboutToQuit.connect(ctx["player"].shutdown)
         test.start()
@@ -243,7 +245,11 @@ def main(argv=None):
     fen = WindowControl(view)
     setup_engine(view.engine(), ctx, fen)
     from PySide6.QtCore import QUrl
+    # pendant le chargement, le QML se compile sur un autre fil : un avertissement y appellerait Python (qui
+    # attend la fin du chargement) et l'appli se figeait sans rien dire (11/12). Erreurs relues juste apres.
+    qInstallMessageHandler(None)
     view.setSource(QUrl.fromLocalFile(qml))
+    qInstallMessageHandler(qt_message)
     if view.status() != QQuickView.Status.Ready:
         for e in view.errors():
             print(e.toString(), file=sys.stderr)

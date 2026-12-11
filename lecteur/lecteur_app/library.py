@@ -140,6 +140,7 @@ class Library(QObject):
             "path": it["path"], "name": _nom(it), "folder": it.get("folder", ""),
             "duration": dur, "position": pos,
             "remaining": max(0, dur - pos) if dur else 0,
+            "finished": bool(it.get("finished")),
             "progress": (pos / dur) if dur else 0.0,
             "trimTop": float((it.get("trim") or [0, 0])[0]),
             "trimBottom": float((it.get("trim") or [0, 0])[1]),

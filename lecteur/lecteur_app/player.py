@@ -903,7 +903,7 @@ class Player(QObject):
                 pass
         thumb = None
         if snapshot and not is_finished(self._time, self._len):
-            img = self.bridge.snapshot(640)
+            img = self.bridge.snapshot(1600)     # sert aussi de grande image « Reprendre » sur l'accueil
             if img is not None:
                 thumb = self.library.thumb_path(self._path)
                 if not img.save(thumb, "JPG", 85):

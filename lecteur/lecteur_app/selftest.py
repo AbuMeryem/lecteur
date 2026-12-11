@@ -8,7 +8,7 @@ import psutil
 from PySide6.QtCore import QObject, QPointF, Qt, QTimer
 from PySide6.QtQuick import QQuickItem
 
-ROOT = os.environ.get("LECTEUR_MEDIA_ROOT", os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+ROOT = os.environ.get("LECTEUR_MEDIA_ROOT", r"C:\Users\USER\projects\lecteur-video")
 SINTEL = os.path.join(ROOT, "media-film", "sintel_trailer-720p.mp4")
 PISTES = os.path.join(ROOT, "media-test", "sous-titres", "sintel_pistes.mkv")
 SUBSIDE = os.path.join(ROOT, "media-test", "sous-titres", "sintel_sub.mp4")
@@ -499,6 +499,26 @@ class Runner(QObject):
                                        f"op={self.item('toast').property('opacity')} at={self.item('playerView').property('toastAt')} "
                                        f"t={self.player.time} ui={self.item('playerView').property('uiShown')}"), wait=150)
         self.step(lambda: self.capture("dbg-toast"))
+
+    def sc_accueil(self):
+        """Accueil refait (11/12) : vitrine, survol des vignettes et des boutons, onglets. Donnees : LECTEUR_DATA."""
+        h = self.host
+        self.step(wait=2500)
+        self.step(lambda: self.capture("30-accueil"))
+        for name, x, y in [("31-survol-reprendre", 215, 800), ("32-survol-lecture", 130, 566),
+                           ("33-survol-tous", 300, 566), ("34-survol-onglet", 727, 44)]:
+            self.step(lambda x=x, y=y: h.mouse("move", x, y), wait=600)
+            self.step(lambda n=name: self.capture(n))
+        self.step(lambda: h.wheel(700, 500, -900), wait=500)
+        self.step(lambda: h.mouse("move", 480, 760), wait=600)
+        self.step(lambda: self.capture("35-survol-film"))
+        self.step(lambda: h.wheel(700, 500, 2000), wait=300)
+        self.step(lambda: h.click(727, 44), wait=900, label="onglet Series")
+        self.step(lambda: self.capture("36-series"))
+        self.step(lambda: h.mouse("move", 170, 400), wait=600)
+        self.step(lambda: self.capture("37-survol-affiche"))
+        self.step(lambda: h.click(645, 44), wait=900, label="retour Accueil")
+        self.step(lambda: self.capture("38-retour-accueil"))
 
     def sc_vide(self):
         self.step(wait=1000)

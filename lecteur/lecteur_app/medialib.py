@@ -75,6 +75,8 @@ class MediaLib(QObject):
         self._scanning = False
         self._meta_busy = set()
         self._thumb_busy = False
+        self._vitrine_busy = set()
+        self._still_failed = set()
         self.meta_dir = os.path.join(paths.cache_dir(), "biblio")
         os.makedirs(self.meta_dir, exist_ok=True)
         library.changed.connect(self.changed)        # « deja vu » a jour des qu'on a regarde
@@ -302,11 +304,25 @@ class MediaLib(QObject):
         out = []
         with self._lock:
             items = list(self._shows.items())
+        idx = {os.path.normcase(it.get("path", "")): it for it in self.library.items}
         for k, sh in items:
             m = self._meta(k) or {}
             seasons = sorted({s for s, _ in sh["eps"]})
+            # « S2, É23 à suivre » : l'episode entame, sinon celui qui suit le dernier vu
+            nxt, last = "", None
+            for se, p in sh["eps"].items():
+                it = idx.get(os.path.normcase(p))
+                if it and it.get("last") and (last is None or it["last"] > last[0]):
+                    last = (it["last"], se, bool(it.get("finished")))
+            if last:
+                _, se, fin = last
+                later = sorted(x for x in sh["eps"] if x > se)
+                if not fin:
+                    nxt = f"S{se[0]}, É{se[1]} en cours"
+                elif later:
+                    nxt = f"S{later[0][0]}, É{later[0][1]} à suivre"
             out.append({"key": k, "name": m.get("name") or sh["name"], "poster": _url(m.get("poster", "")),
-                        "year": m.get("year", ""), "seasons": len(seasons), "episodes": len(sh["eps"])})
+                        "year": m.get("year", ""), "seasons": len(seasons), "episodes": len(sh["eps"]), "next": nxt})
         out.sort(key=lambda x: x["name"].lower())
         return out
 
@@ -325,6 +341,164 @@ class MediaLib(QObject):
     @Property(bool, notify=changed)
     def hasAny(self):
         return bool(self._shows or self._films)
+
+    # ---------- accueil : vitrine « A suivre », rangee « Reprendre », autres fichiers ----------
+    # Ref. app TV d'Apple (tvOS 26) : une vitrine plein cadre sur ce qu'on regarde, puis les rangees.
+    def _vitrine(self, path, ms):
+        """Grande image (1920 px) prise dans le fichier, gardee en cache ; « » tant qu'elle se fabrique.
+        Trois instants candidats (debut d'episode : pas de revelation de fin), on garde le plus lumineux :
+        une scene de nuit sous le fondu vers le noir ne se lit plus."""
+        out = os.path.join(paths.media_cache(path), "vitrine.jpg")
+        if os.path.isfile(out):
+            return _url(out)
+        if path in self._vitrine_busy:
+            return ""
+        self._vitrine_busy.add(path)
+        times = [ms * f for f in (0.18, 0.30, 0.42)] if ms else [240000, 420000, 600000]
+
+        def work():
+            from PySide6.QtCore import Qt
+            from PySide6.QtGui import QImage
+            best, best_v, tmps = None, -1.0, []
+            try:
+                for i, t in enumerate(times):
+                    c = out[:-4] + f".c{i}.jpg"
+                    tmps.append(c)
+                    code, _ = jobs.run(["-v", "error", "-y", "-ss", f"{t / 1000:.1f}", "-i", path, "-frames:v", "1",
+                                        "-vf", "scale=1920:-2", "-q:v", "3", c], timeout=90)
+                    if code != 0 or not os.path.isfile(c):
+                        continue
+                    img = QImage(c).scaled(48, 27, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    v = sum(img.pixelColor(x, y).lightnessF() for x in range(48) for y in range(27)) / (48 * 27)
+                    if v > 0.82:                      # image blanche (flash, generique) : pas mieux qu'une sombre
+                        v = 0.0
+                    if v > best_v:
+                        best, best_v = c, v
+                if best:
+                    os.replace(best, out)
+            finally:
+                for c in tmps:
+                    if c != best and os.path.isfile(c):
+                        os.remove(c)
+                self._vitrine_busy.discard(path)
+            if os.path.isfile(out):
+                self.changed.emit()
+        jobs.background(work)
+        return ""
+
+    def _still(self, k, s, e):
+        """Image officielle de l'episode en grand (TVmaze « original_untouched », ~1536 px), choisie par la
+        redaction : jamais une silhouette ou un fondu. None : pas d'image (hors ligne, inconnue) ; « » : en cours."""
+        me = ((self._meta(k) or {}).get("eps") or {}).get(f"{s}x{e}", {})
+        url = me.get("image", "")
+        if "/medium_landscape/" not in url:
+            return None
+        dest = os.path.join(self.meta_dir, k, f"grand{s}x{e}.jpg")
+        if os.path.isfile(dest):
+            return _url(dest)
+        if os.environ.get("LECTEUR_HORS_LIGNE") == "1" or dest in self._still_failed:
+            return None
+        if dest in self._vitrine_busy:
+            return ""
+        self._vitrine_busy.add(dest)
+
+        def work():
+            try:
+                ok = self._download(url.replace("/medium_landscape/", "/original_untouched/"), dest)
+            finally:
+                self._vitrine_busy.discard(dest)
+            if ok:
+                self.changed.emit()
+            else:
+                self._still_failed.add(dest)
+                self.changed.emit()
+        jobs.background(work)
+        return ""
+
+    @staticmethod
+    def _duree(ms):
+        m = round((ms or 0) / 60000)
+        return "" if not m else f"{m} min" if m < 60 else f"{m // 60} h {m % 60:02d}"
+
+    def _known(self):
+        with self._lock:
+            return ({os.path.normcase(p) for sh in self._shows.values() for p in sh["eps"].values()}
+                    | {os.path.normcase(f["path"]) for f in self._films})
+
+    @Property("QVariant", notify=changed)
+    def upNext(self):
+        """La video entamee en dernier (« Reprendre »), sinon l'episode qui suit le dernier fini (« A suivre »)."""
+        lib = self.library
+        r = lib._resume_item()
+        if r:
+            v = lib._view(r)
+            path, kind = r["path"], "resume"
+            image = v["thumb"]
+        else:
+            last = next(iter(lib._visible()), None)
+            nx = self.nextEpisode(last["path"]) if last else None
+            if not nx:
+                return None
+            path, kind, v = nx["path"], "next", None
+            ms = self._file_ms(path)
+            i = parse(path)
+            image = self._still(_key(i[1]), i[2], i[3]) if i[0] == "episode" else None
+            if image is None:
+                image = self._vitrine(path, ms)
+        info = parse(path)
+        out = {"kind": kind, "path": path, "image": image, "show": "", "summary": "",
+               "progress": v["progress"] if v else 0.0, "remaining": v["remaining"] if v else 0}
+        if info[0] == "episode":
+            _, show, s, e = info
+            k = _key(show)
+            m = self._meta(k) or {}
+            me = (m.get("eps") or {}).get(f"{s}x{e}", {})
+            dur = self._file_ms(path) or int(me.get("runtime") or 0) * 60000
+            with self._lock:
+                out["show"] = k if k in self._shows else ""
+            out["title"] = m.get("name") or show
+            out["meta"] = " · ".join(x for x in (f"Saison {s}, épisode {e}", me.get("title", ""), self._duree(dur)) if x)
+            out["summary"] = me.get("summary", "")
+        else:
+            out["title"] = info[1]
+            out["meta"] = " · ".join(x for x in (str(info[2]) if info[2] else "", self._duree(self._file_ms(path) or (v or {}).get("duration", 0))) if x)
+        return out
+
+    def _tile(self, it):
+        """Vue d'une video de l'historique pour l'accueil : titre propre (« The Mentalist », « S2, É17 »)."""
+        v = self.library._view(it)
+        info = parse(it["path"])
+        known = os.path.normcase(it["path"]) in self._known()
+        if info[0] == "episode":
+            m = self._meta(_key(info[1])) or {}
+            v["title"], v["sub"] = m.get("name") or info[1], f"S{info[2]}, É{info[3]}"
+        elif known:
+            v["title"], v["sub"] = info[1], ""
+        else:
+            v["title"], v["sub"] = v["name"], ""
+        return v
+
+    def _in_progress(self):
+        from .library import RESUME_MIN_MS
+        lib = self.library
+        hero = lib._resume_item()
+        return [it for it in lib._visible()
+                if it is not hero and not it.get("finished") and it.get("position", 0) >= RESUME_MIN_MS
+                and it.get("thumb") and os.path.isfile(it["thumb"])][:12]
+
+    @Property("QVariantList", notify=changed)
+    def inProgress(self):
+        """« Reprendre » : les videos entamees qui ont une image, hors celle de la vitrine."""
+        return [self._tile(it) for it in self._in_progress()]
+
+    @Property("QVariantList", notify=changed)
+    def others(self):
+        """Fichiers ouverts recemment hors bibliotheque (telechargements, audio...), hors « Reprendre »."""
+        known = self._known()
+        lib = self.library
+        skip = {id(lib._resume_item())} | {id(it) for it in self._in_progress()}
+        return [self._tile(it) for it in lib._visible()
+                if id(it) not in skip and os.path.normcase(it["path"]) not in known][:12]
 
     @Slot(str, result="QVariant")
     def nextEpisode(self, path):

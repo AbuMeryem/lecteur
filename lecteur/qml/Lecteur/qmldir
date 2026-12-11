@@ -19,3 +19,4 @@ PressScale 1.0 PressScale.qml
 Reveal 1.0 Reveal.qml
 Fade 1.0 Fade.qml
 SeriesView 1.0 SeriesView.qml
+Tile 1.0 Tile.qml

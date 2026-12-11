@@ -12,7 +12,7 @@ QtObject {
     readonly property color row2: "#1AF7F5F3"  // 10 %
     readonly property color row3: "#29F7F5F3"  // 16 %
     readonly property color bg: "#080706"
-    readonly property color home: "#100E0D"
+    readonly property color home: "#080706"   // laque noire du logo (accueil, 11/12)
     readonly property color player: "#020201"  // oklch(.08)
     readonly property color inkText: "#0C0B09"   // texte sur fond blanc
     readonly property color solidGlass: "#EB1C1C1E"   // #1C1C1E a 92 %

@@ -1,7 +1,9 @@
 import QtQuick
 
-// Ecran d'accueil (maquette .home, spec 5.2) : « Videos », carte « Reprendre » avec la vraie image d'arret,
-// « Recents » (nom, dossier, duree), « Ouvrir un fichier… ». Aligne a gauche, aucune carte, aucune grille.
+// Ecran d'accueil (direction validee le 11/12/2026 : « l'accueil de l'app TV d'Apple, pose sur la laque noire
+// du logo »). Vitrine plein cadre « A suivre » / « Reprendre » (ref. app TV tvOS 26, billboard Netflix), puis
+// les rangees « Reprendre », « Series », « Films » et les autres fichiers. Le verre ne sert qu'aux commandes
+// (regle Apple : « Don't use Liquid Glass in the content layer ») ; geste signature : l'arete qui s'allume (Tile).
 Item {
     id: home
     signal openRequested()
@@ -10,13 +12,19 @@ Item {
     signal revealRows()                   // entree en cascade des lignes (MOTION.md 3.15)
     property bool coverHero: false        // zoom en cours : l'image video recouvre la vignette
     readonly property alias heroThumb: heroThumb
-    readonly property bool hasHero: library.resumeItem !== null && library.resumeItem !== undefined
+    property string tab: "home"           // home | series | films
+    property Item tHome
+    property Item tSeries
+    property Item tFilms
+
+    readonly property var up: medialib.upNext
+    readonly property bool heroOn: !!up && tab === "home"
 
     function clamp(a, v, b) { return Math.max(a, Math.min(v, b)) }
     function wheel(shelf, ev) {
         const dx = ev.pixelDelta.x || ev.angleDelta.x, dy = ev.pixelDelta.y || ev.angleDelta.y
         if (Math.abs(dx) > Math.abs(dy))
-            shelf.contentX = clamp(0, shelf.contentX - dx, Math.max(0, shelf.contentWidth - shelf.width))
+            shelf.contentX = clamp(-shelf.leftMargin, shelf.contentX - dx, Math.max(-shelf.leftMargin, shelf.contentWidth + shelf.rightMargin - shelf.width))
         else
             flick.contentY = clamp(0, flick.contentY - dy, Math.max(0, flick.contentHeight - flick.height))
         ev.accepted = true
@@ -27,90 +35,330 @@ Item {
         const xs = (x < 10 ? "0" : "") + x
         return h ? h + ":" + (m < 10 ? "0" : "") + m + ":" + xs : m + ":" + xs
     }
-    readonly property real side: Math.max(width * 0.05, 20)
-    readonly property real topPad: Math.max(56, clamp(28, width * 0.05, 64))
-    readonly property real contentW: Math.min(width, 1180) - 2 * side
-    readonly property bool narrow: width < 640
+    function dur(ms) {                     // « 43 min », « 1 h 42 »
+        const m = Math.round((ms || 0) / 60000)
+        return !m ? "" : m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60 < 10 ? "0" : "") + m % 60
+    }
+    function remain(ms) {                    // « 8 min restantes », « 2 h 06 restantes »
+        const m = Math.max(1, Math.round((ms || 0) / 60000))
+        return m < 60 ? m + (m > 1 ? " min restantes" : " min restante") : dur(ms) + " restantes"
+    }
+    function pick(t) {
+        if (tab === t) return
+        tab = t
+        flick.contentY = 0
+        revealRows()
+    }
+
+    // grille : marge, gouttiere, tailles des vignettes (1440 px : 64 / 28 / 302 / 220)
+    readonly property bool narrow: width < 720
+    readonly property real side: Math.round(clamp(20, width * 0.044, 72))
+    readonly property real gap: Math.round(clamp(14, width * 0.0195, 32))
+    readonly property real contentW: width - 2 * side
+    readonly property real cardW: Math.round(clamp(220, width * 0.21, 360))
+    readonly property real posterW: Math.round(clamp(130, width * 0.153, 250))
+    readonly property real headH: 88
+    readonly property real heroH: Math.round(clamp(440, Math.min(height * 0.74, width * 0.47), 780))
+    readonly property real secGap: Math.round(clamp(36, width * 0.036, 56))
 
     Rectangle { anchors.fill: parent; color: Theme.home }
-
-    // bande du haut : deplacer la fenetre, double-clic = agrandir
-    MouseArea {
-        anchors.left: parent.left; anchors.right: parent.right
-        height: home.topPad
-        property point p0
-        onPressed: function(m) { p0 = Qt.point(m.x, m.y) }
-        onPositionChanged: function(m) { if (pressed && (Math.abs(m.x - p0.x) > 4 || Math.abs(m.y - p0.y) > 4)) fenetre.startMove() }
-        onDoubleClicked: fenetre.toggleMaximize()
-    }
 
     Flickable {
         id: flick
         anchors.fill: parent
         contentWidth: width
-        contentHeight: col.y + col.height + 48
+        contentHeight: page.y + page.height + 72
         boundsBehavior: Flickable.StopAtBounds
         clip: true
 
-        Column {
-            id: col
-            x: home.side
-            y: home.topPad
-            width: home.contentW
-
-            // en-tete
+        // ---------------- vitrine ----------------
+        Item {
+            id: heroBack
+            width: home.width
+            height: home.heroH
+            visible: home.heroOn
+            Image {
+                id: heroThumb
+                objectName: "heroThumb"
+                x: home.narrow ? 0 : parent.width * 0.18
+                width: home.heroOn ? parent.width - x : 0
+                height: parent.height
+                source: home.up ? home.up.image : ""
+                fillMode: Image.PreserveAspectCrop
+                sourceSize.width: Math.round(width * Screen.devicePixelRatio)
+                asynchronous: false            // retour du lecteur : l'image doit etre la quand le zoom s'y pose
+                cache: true
+                smooth: true
+                opacity: status === Image.Ready ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: Motion.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+            }
+            // fondu vers la laque : a gauche pour le texte, en bas pour les rangees
             Item {
-                width: parent.width
-                height: title.height + home.clamp(28, home.width * 0.04, 44)
-                Text {
-                    id: title
-                    text: "Vidéos"
-                    color: Theme.ink
-                    font.family: Theme.family
-                    readonly property int px: Math.round(home.clamp(32, home.width * 0.044, 44))
-                    font.pixelSize: px
-                    font.weight: 650
-                    font.variableAxes: ({ "wght": 650, "wdth": 92 })
-                    font.letterSpacing: -0.025 * px
-                    lineHeight: 1.05
+                anchors.fill: parent
+                opacity: home.coverHero ? 0 : 1
+                Behavior on opacity { NumberAnimation { duration: Motion.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+                Rectangle {
+                    anchors.fill: parent
+                    gradient: Gradient {
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: Theme.home }
+                        GradientStop { position: home.narrow ? 0 : 0.2; color: Theme.home }
+                        GradientStop { position: home.narrow ? 0.3 : 0.38; color: "#DB080706" }
+                        GradientStop { position: home.narrow ? 0.7 : 0.66; color: "#33080706" }
+                        GradientStop { position: 1; color: "#00080706" }
+                    }
                 }
-                Item {
+                Rectangle {
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: Math.round(parent.height * 0.5)
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: "#00080706" }
+                        GradientStop { position: 0.55; color: "#B3080706" }
+                        GradientStop { position: 1; color: Theme.home }
+                    }
+                }
+                // en haut : assez sombre pour la barre, quelle que soit l'image
+                Rectangle {
+                    anchors.left: parent.left; anchors.right: parent.right
+                    height: home.headH + 40
+                    gradient: Gradient {
+                        GradientStop { position: 0; color: "#8C080706" }
+                        GradientStop { position: 1; color: "#00080706" }
+                    }
+                }
+            }
+            MouseArea {
+                id: heroMa
+                objectName: "hero"
+                anchors.fill: heroThumb
+                cursorShape: Qt.PointingHandCursor
+                onClicked: if (home.up) home.playRequested(home.up.path, home.up.kind === "resume")
+            }
+        }
+
+        // ---------------- barre du haut ----------------
+        Item {
+            id: header
+            width: home.width
+            height: home.headH
+            // deplacer la fenetre, double-clic = agrandir
+            MouseArea {
+                anchors.fill: parent
+                property point p0
+                onPressed: function(m) { p0 = Qt.point(m.x, m.y) }
+                onPositionChanged: function(m) { if (pressed && (Math.abs(m.x - p0.x) > 4 || Math.abs(m.y - p0.y) > 4)) fenetre.startMove() }
+                onDoubleClicked: fenetre.toggleMaximize()
+            }
+            Row {
+                id: brand
+                x: home.side
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 12
+                Image {
+                    source: Qt.resolvedUrl("../../assets/lecteur.png")
+                    width: 34; height: 34
+                    sourceSize: Qt.size(68, 68)
+                    smooth: true; mipmap: true
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                Label {
+                    text: "WatchTheHeck"
+                    font.pixelSize: 17; weight: 600
+                    font.letterSpacing: -0.17
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: !home.narrow
+                }
+            }
+            // onglets : Accueil / Series / Films, la pastille blanche glisse sous le choix
+            Glass {
+                id: tabs
+                objectName: "tabs"
+                // centres dans la fenetre ; si la place manque, ils suivent le nom ; sinon ils s'effacent
+                x: Math.max(Math.round(home.width / 2 - width / 2), brand.x + brand.width + 32)
+                visible: medialib.hasAny && x + width + 24 <= actions.x
+                backdrop: heroBack
+                anchors.verticalCenter: parent.verticalCenter
+                width: tabRow.width + 8; height: 44
+                radius: 22
+                Rectangle {
+                    id: pill
+                    y: 4; height: 36; radius: 18
+                    color: Theme.ink
+                    opacity: 0.94
+                    readonly property Item cur: home.tab === "series" ? home.tSeries : home.tab === "films" ? home.tFilms : home.tHome
+                    x: 4 + (cur ? cur.x : 0); width: cur ? cur.width : 0
+                    Behavior on x { enabled: !Motion.reduced; SpringAnimation { spring: Motion.smoothSpring; damping: Motion.smoothDamping; epsilon: Motion.epsilon } }
+                    Behavior on width { enabled: !Motion.reduced; SpringAnimation { spring: Motion.smoothSpring; damping: Motion.smoothDamping; epsilon: Motion.epsilon } }
+                }
+                Row {
+                    id: tabRow
+                    x: 4; y: 4
+                    Repeater {
+                        model: [["home", "Accueil"], ["series", "Séries"], ["films", "Films"]]
+                        delegate: Item {
+                            id: tb
+                            width: tl.implicitWidth + 32; height: 36
+                            readonly property bool on: home.tab === modelData[0]
+                            Component.onCompleted: { if (index === 0) home.tHome = tb; else if (index === 1) home.tSeries = tb; else home.tFilms = tb }
+                            Label {
+                                id: tl
+                                anchors.centerIn: parent
+                                text: modelData[1]; weight: 600
+                                color: tb.on ? Theme.inkText : Theme.ink
+                                Behavior on color { ColorAnimation { duration: Motion.fast } }
+                            }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.pick(modelData[0]) }
+                            Accessible.role: Accessible.PageTab
+                            Accessible.name: modelData[1]
+                        }
+                    }
+                }
+            }
+            Row {
+                id: actions
+                anchors.verticalCenter: parent.verticalCenter
+                x: (wb.visible ? wb.x - 16 : home.width - home.side) - width
+                spacing: 10
+                Glass {
                     id: folderBtn
                     objectName: "folderBtn"
-                    anchors.right: openBtn.left
-                    anchors.rightMargin: 8
-                    anchors.bottom: title.bottom
                     visible: !home.narrow
-                    width: flab.implicitWidth + 32; height: 40
-                    Rectangle {
-                        anchors.fill: parent; radius: 20; color: Theme.ink
-                        opacity: fma2.containsMouse ? 0.10 : 0.05
-                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
-                    }
-                    Label { id: flab; anchors.centerIn: parent; text: "Ajouter un dossier…"; font.pixelSize: 14; weight: 600; color: Theme.dim }
-                    MouseArea { id: fma2; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: home.addFolderRequested() }
+                    backdrop: heroBack
+                    width: flab.implicitWidth + 36; height: 44
+                    radius: 22
+                    Label { id: flab; anchors.centerIn: parent; text: "Ajouter un dossier"; weight: 600 }
+                    MouseArea { id: fma2; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.addFolderRequested() }
                     PressScale { target: folderBtn; pressed: fma2.pressed; depth: 0.96 }
                     Accessible.role: Accessible.Button
                     Accessible.name: "Ajouter un dossier à la bibliothèque"
                 }
-                Item {
+                Glass {
                     id: openBtn
                     objectName: "openBtn"
-                    anchors.right: parent.right
-                    anchors.bottom: title.bottom
-                    width: olab.implicitWidth + 32; height: 40
-                    Rectangle {
-                        anchors.fill: parent; radius: 20; color: Theme.ink
-                        opacity: oma.containsMouse ? 0.16 : 0.10
-                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
-                    }
-                    Label { id: olab; anchors.centerIn: parent; text: "Ouvrir un fichier…"; font.pixelSize: 14; weight: 600 }
-                    MouseArea { id: oma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: home.openRequested() }
+                    backdrop: heroBack
+                    width: olab.implicitWidth + 36; height: 44
+                    radius: 22
+                    Label { id: olab; anchors.centerIn: parent; text: "Ouvrir un fichier"; weight: 600 }
+                    MouseArea { id: oma; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.openRequested() }
                     PressScale { target: openBtn; pressed: oma.pressed; depth: 0.96 }
                     Accessible.role: Accessible.Button
                     Accessible.name: "Ouvrir un fichier (Ctrl+O)"
                 }
             }
+        }
+
+        // texte de la vitrine : le fondu du zoom (coverHero) et l'entree en cascade (Reveal) sur deux objets
+        // distincts, sinon l'un ecrase l'opacite de l'autre et le texte restait invisible
+        Item {
+          id: heroFade
+          width: home.width; height: home.heroH
+          visible: home.heroOn
+          opacity: home.coverHero ? 0 : 1
+          Behavior on opacity { NumberAnimation { duration: Motion.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+          Column {
+            id: heroText
+            x: home.side
+            width: home.narrow ? home.contentW : Math.min(600, home.width * 0.42)
+            y: home.heroH - Math.round(home.clamp(40, home.heroH * 0.11, 84)) - height
+            spacing: 14
+            property real rise: 0
+            transform: Translate { y: heroText.rise }
+            Reveal { target: heroText; rank: 0; page: home }
+
+            Label {
+                text: home.up && home.up.kind === "resume" ? "Reprendre" : "À suivre"
+                weight: 600; color: Theme.dim
+            }
+            Text {
+                id: heroTitle
+                width: parent.width
+                text: home.up ? home.up.title : ""
+                color: Theme.ink
+                font.family: Theme.family
+                readonly property int px: Math.round(home.clamp(40, home.width * 0.053, 92))
+                font.pixelSize: px
+                font.weight: 650
+                font.variableAxes: ({ "wght": 650, "wdth": 80 })
+                font.letterSpacing: -0.025 * px
+                lineHeight: 0.98
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+            Label {
+                width: parent.width
+                text: home.up ? home.up.meta : ""
+                font.pixelSize: 16; weight: 600; tabular: true
+                visible: text !== ""
+            }
+            Row {
+                visible: !!home.up && home.up.kind === "resume" && home.up.progress > 0
+                spacing: 12
+                Item {
+                    width: 180; height: 4
+                    anchors.verticalCenter: parent.verticalCenter
+                    Rectangle { anchors.fill: parent; radius: 2; color: "#38F7F5F3" }
+                    Rectangle { width: parent.width * (home.up ? home.up.progress : 0); height: 4; radius: 2; color: Theme.ink }
+                }
+                Label { text: home.up ? home.remain(home.up.remaining) : ""; font.pixelSize: 14; weight: 600; color: Theme.dim; tabular: true }
+            }
+            Text {
+                width: Math.min(parent.width, 540)
+                visible: !!home.up && home.up.summary !== "" && !home.narrow
+                text: home.up ? home.up.summary : ""
+                color: "#B8F7F5F3"
+                font.family: Theme.family
+                font.pixelSize: 16
+                lineHeight: 1.4
+                wrapMode: Text.WordWrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+            Item { width: 1; height: 2 }
+            Row {
+                spacing: 12
+                Item {
+                    id: playBtn
+                    objectName: "heroPlay"
+                    width: playRow.implicitWidth + 50; height: 52
+                    Rectangle { anchors.fill: parent; radius: 26; color: Theme.ink; opacity: pma.containsMouse ? 1 : 0.94 }
+                    Row {
+                        id: playRow
+                        anchors.centerIn: parent
+                        anchors.horizontalCenterOffset: -2
+                        spacing: 10
+                        Icon { name: "play-dark"; width: 18; height: 18; anchors.verticalCenter: parent.verticalCenter }
+                        Label { text: home.up && home.up.kind === "resume" ? "Reprendre" : "Lecture"; font.pixelSize: 17; weight: 650; color: Theme.inkText }
+                    }
+                    MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: if (home.up) home.playRequested(home.up.path, home.up.kind === "resume") }
+                    PressScale { target: playBtn; pressed: pma.pressed; depth: 0.96 }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: home.up ? (home.up.kind === "resume" ? "Reprendre " : "Lire ") + home.up.title : ""
+                }
+                Glass {
+                    id: allEps
+                    visible: !!home.up && home.up.show !== ""
+                    backdrop: heroBack
+                    width: alab.implicitWidth + 48; height: 52
+                    radius: 26
+                    Label { id: alab; anchors.centerIn: parent; text: "Tous les épisodes"; font.pixelSize: 17; weight: 600 }
+                    MouseArea { id: ama; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.openShow(home.up.show) }
+                    PressScale { target: allEps; pressed: ama.pressed; depth: 0.96 }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Tous les épisodes"
+                }
+            }
+          }
+        }
+
+        // ---------------- contenu ----------------
+        Column {
+            id: page
+            x: home.side
+            y: home.heroOn ? home.heroH + 8 : home.headH + 24
+            width: home.contentW
+            spacing: home.secGap
 
             // etat vide : la vraie liste est vide, on le dit simplement
             Column {
@@ -121,296 +369,338 @@ Item {
                 property real rise: 0
                 transform: Translate { y: emptyCol.rise }
                 Reveal { target: emptyCol; rank: 0; page: home }
+                Text {
+                    text: "Vidéos"
+                    color: Theme.ink
+                    font.family: Theme.family
+                    readonly property int px: Math.round(home.clamp(40, home.width * 0.053, 76))
+                    font.pixelSize: px
+                    font.weight: 650
+                    font.variableAxes: ({ "wght": 650, "wdth": 80 })
+                    font.letterSpacing: -0.025 * px
+                    bottomPadding: 12
+                }
                 Label { text: "Aucune vidéo pour l’instant"; font.pixelSize: 22; weight: 600 }
                 Text {
                     width: parent.width
-                    text: "Ouvrez un fichier ou glissez-le dans cette fenêtre. Les vidéos que vous regardez apparaîtront ici, avec l’endroit où vous vous êtes arrêté."
+                    text: "Ajoutez votre dossier de vidéos, ouvrez un fichier ou glissez-le dans cette fenêtre. Ce que vous regardez apparaîtra ici, avec l’endroit où vous vous êtes arrêté."
                     wrapMode: Text.WordWrap
                     color: Theme.dim
                     font.family: Theme.family
-                    font.pixelSize: 15
-                    lineHeight: 1.35
+                    font.pixelSize: 16
+                    lineHeight: 1.4
                 }
             }
 
-            // Reprendre
-            Label {
-                id: heroLabel
-                visible: home.hasHero; text: "Reprendre"; weight: 600; color: Theme.dim; height: 21 + 12; verticalAlignment: Text.AlignTop
+            // titre des pages Series / Films
+            Text {
+                id: pageTitle
+                visible: home.tab !== "home"
+                text: home.tab === "series" ? "Séries" : "Films"
+                color: Theme.ink
+                font.family: Theme.family
+                readonly property int px: Math.round(home.clamp(40, home.width * 0.045, 72))
+                font.pixelSize: px
+                font.weight: 650
+                font.variableAxes: ({ "wght": 650, "wdth": 80 })
+                font.letterSpacing: -0.025 * px
                 property real rise: 0
-                transform: Translate { y: heroLabel.rise }
-                Reveal { target: heroLabel; rank: 0; page: home }
+                transform: Translate { y: pageTitle.rise }
+                Reveal { target: pageTitle; rank: 0; page: home }
             }
-            Item {
-                id: hero
-                objectName: "hero"
-                visible: home.hasHero
-                readonly property var it: library.resumeItem
-                readonly property real gap: home.clamp(14, home.width * 0.022, 24)
-                readonly property real thumbW: home.narrow ? parent.width : (parent.width - gap) * 1.35 / 2.35
-                x: -10
-                width: parent.width + 20
+
+            // Reprendre
+            Column {
+                id: resumeSec
+                visible: home.tab === "home" && medialib.inProgress.length > 0
+                width: parent.width
+                spacing: 18
                 property real rise: 0
-                transform: Translate { y: hero.rise }
-                Reveal { target: hero; rank: 1; page: home }
-                PressScale { target: hero; pressed: hma.pressed; depth: 0.985 }
-                height: (home.narrow ? thumbW * 9 / 16 + gap + heroText.height : Math.max(thumbW * 9 / 16, heroText.height)) + 20 + 40
-                Rectangle {
-                    width: parent.width; height: parent.height - 40
-                    radius: 20; color: Theme.ink
-                    opacity: hma.containsMouse && !home.coverHero ? 0.06 : 0
-                    Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+                transform: Translate { y: resumeSec.rise }
+                Reveal { target: resumeSec; rank: 1; page: home }
+                Label { text: "Reprendre"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
+                ListView {
+                    id: resumeShelf
+                    objectName: "resumeShelf"
+                    x: -leftMargin
+                    width: parent.width + leftMargin + home.side
+                    leftMargin: 24; rightMargin: home.side
+                    height: home.cardW * 9 / 16 + 44
+                    topMargin: 12
+                    orientation: ListView.Horizontal
+                    spacing: home.gap
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: medialib.inProgress
+                    WheelHandler { acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad; onWheel: function(ev) { home.wheel(resumeShelf, ev) } }
+                    delegate: Tile {
+                        y: 12
+                        width: home.cardW; height: home.cardW * 9 / 16
+                        source: modelData.thumb
+                        accessibleName: "Reprendre " + modelData.title
+                        onClicked: home.playRequested(modelData.path, false)
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 14
+                            gradient: Gradient {
+                                GradientStop { position: 0.4; color: "#00080706" }
+                                GradientStop { position: 1; color: "#E0080706" }
+                            }
+                        }
+                        Column {
+                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                            anchors.margins: 16; anchors.bottomMargin: 14
+                            spacing: 2
+                            Label { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                            Label {
+                                width: parent.width
+                                text: (modelData.sub ? modelData.sub + " · " : "") + home.remain(modelData.remaining)
+                                font.pixelSize: 14; weight: 600; color: "#BFF7F5F3"; tabular: true
+                                bottomPadding: 8
+                            }
+                            Item {
+                                width: parent.width; height: 4
+                                Rectangle { anchors.fill: parent; radius: 2; color: "#38F7F5F3" }
+                                Rectangle { width: Math.max(4, parent.width * modelData.progress); height: 4; radius: 2; color: Theme.ink }
+                            }
+                        }
+                    }
                 }
-                RoundImage {
-                    id: heroThumb
-                    objectName: "heroThumb"
-                    x: 10; y: 10 + (home.narrow ? 0 : Math.max(0, (heroText.height - height) / 2))
-                    width: hero.thumbW; height: hero.thumbW * 9 / 16
-                    radius: 12
-                    ring1A: 0.08; ring2A: 0
-                    source: hero.it ? hero.it.thumb : ""
-                    Item {
-                        anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                        anchors.leftMargin: 14; anchors.rightMargin: 14; anchors.bottomMargin: 12
-                        height: 4
-                        opacity: home.coverHero ? 0 : 1
-                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
-                        Rectangle { anchors.fill: parent; radius: 2; color: "#4DFFFFFF" }
-                        Item {
-                            width: parent.width * (hero.it ? hero.it.progress : 0); height: 4; clip: true
-                            Rectangle { width: heroThumb.width - 28; height: 4; radius: 2; color: Theme.ink }
+            }
+
+            // Series et Films : cote a cote quand tout tient sur une ligne, sinon l'un sous l'autre
+            Flow {
+                id: shelves
+                visible: home.tab === "home" && medialib.hasAny
+                width: parent.width
+                spacing: home.gap
+                readonly property real showsNat: medialib.shows.length * (home.posterW + home.gap) - home.gap
+                readonly property real filmsNat: medialib.films.length * (home.cardW + home.gap) - home.gap
+                readonly property bool together: showsNat + filmsNat + 2 * home.gap <= width
+                property real rise: 0
+                transform: Translate { y: shelves.rise }
+                Reveal { target: shelves; rank: 2; page: home }
+
+                Column {
+                    visible: medialib.shows.length > 0
+                    width: shelves.together ? shelves.showsNat + home.gap : shelves.width
+                    spacing: 18
+                    bottomPadding: shelves.together ? 0 : home.secGap - home.gap
+                    Label { text: "Séries"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
+                    ListView {
+                        id: showsShelf
+                        objectName: "showsShelf"
+                        x: -leftMargin
+                        width: parent.width + leftMargin + (shelves.together ? 0 : home.side)
+                        leftMargin: 24; rightMargin: shelves.together ? 0 : home.side
+                        topMargin: 12
+                        height: home.posterW * 1.5 + 12 + 70
+                        orientation: ListView.Horizontal
+                        spacing: home.gap
+                        clip: true
+                        interactive: !shelves.together
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: medialib.shows
+                        WheelHandler { acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad; onWheel: function(ev) { home.wheel(showsShelf, ev) } }
+                        delegate: Column {
+                            y: 12
+                            width: home.posterW
+                            spacing: 12
+                            Tile {
+                                width: home.posterW; height: home.posterW * 1.5
+                                source: modelData.poster
+                                accessibleName: modelData.name
+                                onClicked: home.openShow(modelData.key)
+                            }
+                            Column {
+                                width: parent.width
+                                Label { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
+                                Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                                        text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
+                            }
                         }
                     }
                 }
                 Column {
-                    id: heroText
-                    x: home.narrow ? 10 : 10 + hero.thumbW + hero.gap
-                    y: home.narrow ? 10 + heroThumb.height + hero.gap : 10 + Math.max(0, (heroThumb.height - height) / 2)
-                    width: home.narrow ? hero.thumbW : parent.width - 20 - hero.thumbW - hero.gap
-                    Text {
-                        width: parent.width
-                        text: hero.it ? hero.it.name : ""
-                        color: Theme.ink
-                        font.family: Theme.family
-                        readonly property int px: Math.round(home.clamp(22, home.width * 0.03, 34))
-                        font.pixelSize: px
-                        font.weight: 650
-                        font.letterSpacing: -0.015 * px
-                        lineHeight: 1.15
-                        wrapMode: Text.Wrap
-                        maximumLineCount: 2
-                        elide: Text.ElideRight
-                    }
-                    Item { width: 1; height: 6 }
-                    Label {
-                        width: parent.width
-                        text: hero.it ? home.fmt(hero.it.remaining) + " restantes · " + hero.it.folder : ""
-                        tabular: true
-                        color: Theme.dim
-                    }
-                    Item { width: 1; height: 14 }
-                    Item {
-                        width: rlab.implicitWidth + 28; height: 34
-                        Rectangle { anchors.fill: parent; radius: 17; color: Theme.ink }
-                        Label { id: rlab; anchors.centerIn: parent; text: "Reprendre"; font.pixelSize: 14; weight: 600; color: Theme.inkText }
-                    }
-                }
-                MouseArea {
-                    id: hma
-                    width: parent.width; height: parent.height - 40
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: if (hero.it) home.playRequested(hero.it.path, true)
-                }
-                Accessible.role: Accessible.Button
-                Accessible.name: hero.it ? "Reprendre " + hero.it.name : ""
-            }
-
-            // Series (ref. Infuse / app Apple TV : rayon d'affiches qui defile de cote)
-            Label {
-                id: showsLabel
-                visible: medialib.shows.length > 0; text: "Séries"; weight: 600; color: Theme.dim; height: 21 + 12; verticalAlignment: Text.AlignTop
-                property real rise: 0
-                transform: Translate { y: showsLabel.rise }
-                Reveal { target: showsLabel; rank: home.hasHero ? 2 : 0; page: home }
-            }
-            ListView {
-                id: showsShelf
-                objectName: "showsShelf"
-                visible: medialib.shows.length > 0
-                x: -10
-                width: parent.width + 20 + home.side - 10
-                readonly property real posterW: home.narrow ? 132 : home.clamp(140, home.width * 0.12, 180)
-                height: posterW * 1.5 + 20 + 50 + 14
-                orientation: ListView.Horizontal
-                spacing: 4
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: medialib.shows
-                property real rise: 0
-                transform: Translate { y: showsShelf.rise }
-                // molette verticale : fait defiler la PAGE, pas le rayon (le rayon garde le geste horizontal)
-                WheelHandler {
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    onWheel: function(ev) { home.wheel(showsShelf, ev) }
-                }
-                Reveal { target: showsShelf; rank: home.hasHero ? 3 : 1; page: home }
-                delegate: Item {
-                    id: sh
-                    width: showsShelf.posterW + 20; height: showsShelf.height
-                    Rectangle {
-                        width: parent.width; height: parent.height - 20
-                        radius: 16; color: Theme.ink
-                        opacity: shma.pressed ? 0.10 : shma.containsMouse ? 0.06 : 0
-                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
-                    }
-                    RoundImage {
-                        x: 10; y: 10
-                        width: showsShelf.posterW; height: showsShelf.posterW * 1.5
-                        radius: 10
-                        ring1A: 0.08; ring2A: 0
-                        fill: "#1A1816"
-                        source: modelData.poster
-                    }
-                    Column {
-                        x: 10; y: 10 + showsShelf.posterW * 1.5 + 10
-                        width: showsShelf.posterW
-                        Label { width: parent.width; text: modelData.name; weight: 600; elide: Text.ElideRight }
-                        Label { width: parent.width; font.pixelSize: 13; color: Theme.faint; tabular: true
-                                text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") }
-                    }
-                    MouseArea { id: shma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: home.openShow(modelData.key) }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: modelData.name
-                }
-            }
-
-            // Films
-            Label {
-                id: filmsLabel
-                visible: medialib.films.length > 0; text: "Films"; weight: 600; color: Theme.dim; height: 21 + 12; verticalAlignment: Text.AlignTop
-                property real rise: 0
-                transform: Translate { y: filmsLabel.rise }
-                Reveal { target: filmsLabel; rank: home.hasHero ? 4 : 2; page: home }
-            }
-            ListView {
-                id: filmsShelf
-                objectName: "filmsShelf"
-                visible: medialib.films.length > 0
-                x: -10
-                width: parent.width + 20 + home.side - 10
-                readonly property real thumbW: home.narrow ? 220 : home.clamp(240, home.width * 0.2, 300)
-                height: thumbW * 9 / 16 + 20 + 50 + 14
-                orientation: ListView.Horizontal
-                spacing: 4
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                model: medialib.films
-                property real rise: 0
-                transform: Translate { y: filmsShelf.rise }
-                // molette verticale : fait defiler la PAGE, pas le rayon (le rayon garde le geste horizontal)
-                WheelHandler {
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    onWheel: function(ev) { home.wheel(filmsShelf, ev) }
-                }
-                Reveal { target: filmsShelf; rank: home.hasHero ? 5 : 3; page: home }
-                delegate: Item {
-                    width: filmsShelf.thumbW + 20; height: filmsShelf.height
-                    Rectangle {
-                        width: parent.width; height: parent.height - 20
-                        radius: 16; color: Theme.ink
-                        opacity: fma.pressed ? 0.10 : fma.containsMouse ? 0.06 : 0
-                        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
-                    }
-                    RoundImage {
-                        id: fthumb
-                        x: 10; y: 10
-                        width: filmsShelf.thumbW; height: filmsShelf.thumbW * 9 / 16
-                        radius: 10
-                        ring1A: 0.08; ring2A: 0
-                        fill: "#1A1816"
-                        source: modelData.thumb
-                        opacity: modelData.finished ? 0.55 : 1
-                        Item {
-                            visible: modelData.progress > 0
-                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                            anchors.leftMargin: 12; anchors.rightMargin: 12; anchors.bottomMargin: 10
-                            height: 3
-                            Rectangle { anchors.fill: parent; radius: 1.5; color: "#4DFFFFFF" }
-                            Rectangle { width: parent.width * modelData.progress; height: 3; radius: 1.5; color: Theme.ink }
+                    visible: medialib.films.length > 0
+                    width: shelves.together ? shelves.width - (medialib.shows.length > 0 ? shelves.showsNat + 2 * home.gap : 0) : shelves.width
+                    spacing: 18
+                    Label { text: "Films"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
+                    ListView {
+                        id: filmsShelf
+                        objectName: "filmsShelf"
+                        x: -leftMargin
+                        width: parent.width + leftMargin + home.side
+                        leftMargin: 24; rightMargin: home.side
+                        topMargin: 12
+                        height: home.cardW * 9 / 16 + 12 + 70
+                        orientation: ListView.Horizontal
+                        spacing: home.gap
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: medialib.films
+                        WheelHandler { acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad; onWheel: function(ev) { home.wheel(filmsShelf, ev) } }
+                        delegate: Column {
+                            y: 12
+                            width: home.cardW
+                            spacing: 12
+                            Tile {
+                                width: home.cardW; height: home.cardW * 9 / 16
+                                source: modelData.thumb
+                                dimmed: modelData.finished
+                                accessibleName: modelData.title
+                                onClicked: home.playRequested(modelData.path, false)
+                                Item {
+                                    visible: modelData.progress > 0
+                                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                    anchors.margins: 14; anchors.bottomMargin: 12
+                                    height: 4
+                                    Rectangle { anchors.fill: parent; radius: 2; color: "#4DF7F5F3" }
+                                    Rectangle { width: parent.width * modelData.progress; height: 4; radius: 2; color: Theme.ink }
+                                }
+                            }
+                            Column {
+                                width: parent.width
+                                Label { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                                Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                                        text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
+                            }
                         }
                     }
-                    Column {
-                        x: 10; y: 10 + fthumb.height + 10
-                        width: filmsShelf.thumbW
-                        Label { width: parent.width; text: modelData.title; weight: 600; elide: Text.ElideRight }
-                        Label { width: parent.width; font.pixelSize: 13; color: Theme.faint; tabular: true
-                                text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.fmt(modelData.duration) : "") }
-                    }
-                    MouseArea { id: fma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                onClicked: home.playRequested(modelData.path, false) }
-                    Accessible.role: Accessible.Button
-                    Accessible.name: modelData.title
                 }
             }
 
-            // Recents
-            Label {
-                id: recLabel
-                visible: library.recents.length > 0; text: "Récents"; weight: 600; color: Theme.dim; height: 21 + 12; verticalAlignment: Text.AlignTop
-                property real rise: 0
-                transform: Translate { y: recLabel.rise }
-                Reveal { target: recLabel; rank: home.hasHero ? 2 : 0; page: home }
-            }
+            // Autres fichiers (hors bibliotheque) : liste sur deux colonnes
             Column {
-                x: -12
-                width: parent.width + 24
+                id: othersSec
+                visible: home.tab === "home" && medialib.others.length > 0
+                width: parent.width
+                spacing: 8
+                property real rise: 0
+                transform: Translate { y: othersSec.rise }
+                Reveal { target: othersSec; rank: 3; page: home }
+                Label { text: medialib.hasAny ? "Autres fichiers" : "Récents"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22; height: 40 }
+                Grid {
+                    id: othersGrid
+                    x: -12
+                    width: parent.width + 24
+                    columns: home.narrow ? 1 : 2
+                    columnSpacing: home.gap - 24
+                    Repeater {
+                        model: medialib.others
+                        Item {
+                            id: rowItem
+                            width: home.narrow ? othersGrid.width : (othersGrid.width - othersGrid.columnSpacing) / 2
+                            height: 60
+                            Rectangle {
+                                anchors.fill: parent; radius: 12; color: Theme.ink
+                                // appui : la ligne s'allume net (selection des listes macOS), sans echelle
+                                opacity: rowMa.pressed ? 0.10 : rowMa.containsMouse ? 0.06 : 0
+                                Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+                            }
+                            Rectangle { x: 12; width: parent.width - 24; height: 1; anchors.bottom: parent.bottom; color: "#14F7F5F3"; visible: !rowMa.containsMouse }
+                            Column {
+                                x: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: parent.width - 24 - durLab.implicitWidth - 16
+                                Label { width: parent.width; text: modelData.title; weight: 600; elide: Text.ElideMiddle; horizontalAlignment: Text.AlignLeft }
+                                Label { width: parent.width; text: modelData.sub ? modelData.sub : modelData.folder; font.pixelSize: 14; color: Theme.dim; horizontalAlignment: Text.AlignLeft }
+                            }
+                            Label {
+                                id: durLab
+                                anchors.right: parent.right; anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: modelData.duration > 0 ? home.fmt(modelData.duration) : ""
+                                tabular: true
+                                font.pixelSize: 14
+                                color: Theme.dim
+                            }
+                            MouseArea {
+                                id: rowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                onClicked: home.playRequested(modelData.path, false)
+                            }
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.title
+                        }
+                    }
+                }
+            }
+
+            // page Series : toutes les affiches
+            Flow {
+                id: seriesGrid
+                visible: home.tab === "series"
+                width: parent.width
+                spacing: home.gap
+                property real rise: 0
+                transform: Translate { y: seriesGrid.rise }
+                Reveal { target: seriesGrid; rank: 1; page: home }
                 Repeater {
-                    model: library.recents
-                    Item {
-                        id: rowItem
-                        width: parent.width
-                        height: Math.max(48, rcol.implicitHeight + 16)
-                        property real rise: 0
-                        transform: Translate { y: rowItem.rise }
-                        Reveal { target: rowItem; rank: index + (home.hasHero ? 3 : 1); page: home }
-                        Rectangle {
-                            anchors.fill: parent; radius: 12; color: Theme.ink
-                            // appui : la ligne s'allume net (selection des listes macOS), sans echelle
-                            opacity: rowMa.pressed ? 0.10 : rowMa.containsMouse ? 0.06 : 0
-                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
+                    model: home.tab === "series" ? medialib.shows : []
+                    Column {
+                        width: home.posterW
+                        spacing: 12
+                        bottomPadding: 16
+                        Tile {
+                            width: home.posterW; height: home.posterW * 1.5
+                            source: modelData.poster
+                            accessibleName: modelData.name
+                            onClicked: home.openShow(modelData.key)
                         }
                         Column {
-                            id: rcol
-                            x: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - 24 - dur.implicitWidth - 16
-                            Label { width: parent.width; text: modelData.name; weight: 500; elide: Text.ElideMiddle }
-                            Label { width: parent.width; text: modelData.folder; font.pixelSize: 13; color: Theme.faint }
+                            width: parent.width
+                            Label { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
+                            Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                                    text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
                         }
-                        Label {
-                            id: dur
-                            anchors.right: parent.right; anchors.rightMargin: 12
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: modelData.duration > 0 ? home.fmt(modelData.duration) : ""
-                            tabular: true
-                            font.pixelSize: 14
-                            color: Theme.dim
-                        }
-                        MouseArea {
-                            id: rowMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                    }
+                }
+            }
+
+            // page Films : toutes les images
+            Flow {
+                id: filmsGrid
+                visible: home.tab === "films"
+                width: parent.width
+                spacing: home.gap
+                property real rise: 0
+                transform: Translate { y: filmsGrid.rise }
+                Reveal { target: filmsGrid; rank: 1; page: home }
+                Repeater {
+                    model: home.tab === "films" ? medialib.films : []
+                    Column {
+                        width: home.cardW
+                        spacing: 12
+                        bottomPadding: 16
+                        Tile {
+                            width: home.cardW; height: home.cardW * 9 / 16
+                            source: modelData.thumb
+                            dimmed: modelData.finished
+                            accessibleName: modelData.title
                             onClicked: home.playRequested(modelData.path, false)
+                            Item {
+                                visible: modelData.progress > 0
+                                anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                                anchors.margins: 14; anchors.bottomMargin: 12
+                                height: 4
+                                Rectangle { anchors.fill: parent; radius: 2; color: "#4DF7F5F3" }
+                                Rectangle { width: parent.width * modelData.progress; height: 4; radius: 2; color: Theme.ink }
+                            }
                         }
-                        Accessible.role: Accessible.Button
-                        Accessible.name: modelData.name
+                        Column {
+                            width: parent.width
+                            Label { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                            Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                                    text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
+                        }
                     }
                 }
             }
         }
     }
 
-    WindowButtons { anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8 }
+    WindowButtons { id: wb; anchors.right: parent.right; anchors.rightMargin: 8; y: Math.round(home.headH / 2 - height / 2) - flick.contentY
+                    opacity: y + height > 0 ? 1 : 0 }
 
     // fiche d'une serie, posee par-dessus l'accueil : elle reste ouverte quand on revient du lecteur
     property bool showOpen: false
