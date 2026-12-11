@@ -327,6 +327,48 @@ class MediaLib(QObject):
         return bool(self._shows or self._films)
 
     @Slot(str, result="QVariant")
+    def nextEpisode(self, path):
+        """Episode qui suit `path` (« Episode suivant » en fin d'episode, facon Netflix) ; None sinon.
+        Cherche dans la bibliotheque, puis dans le dossier du fichier et les dossiers voisins (saisons)."""
+        if not path:
+            return None
+        info = parse(path)
+        if info[0] != "episode":
+            return None
+        _, show, s, e = info
+        k = _key(show)
+        with self._lock:
+            sh = self._shows.get(k)
+            eps = dict(sh["eps"]) if sh else {}
+        if not any(os.path.normcase(p) == os.path.normcase(path) for p in eps.values()):
+            eps = {}
+            d = os.path.dirname(path)
+            parent = os.path.dirname(d)
+            dirs = [d] + ([os.path.join(parent, x) for x in sorted(os.listdir(parent))
+                           if os.path.isdir(os.path.join(parent, x)) and os.path.join(parent, x) != d]
+                          if parent and os.path.isdir(parent) else [])
+            for dd in dirs[:40]:
+                try:
+                    names = os.listdir(dd)
+                except OSError:
+                    continue
+                for n in names:
+                    if os.path.splitext(n)[1].lower() not in EXTS:
+                        continue
+                    p = os.path.join(dd, n)
+                    i = parse(p)
+                    if i[0] == "episode" and _key(i[1]) == k:
+                        eps.setdefault((i[2], i[3]), p)
+        later = sorted(se for se in eps if se > (s, e))
+        if not later:
+            return None
+        ns, ne = later[0]
+        p = os.path.normpath(eps[(ns, ne)])
+        me =((self._meta(k) or {}).get("eps") or {}).get(f"{ns}x{ne}", {})
+        return {"path": p, "season": ns, "number": ne, "title": me.get("title") or f"Épisode {ne}",
+                "thumb": _url(os.path.join(self.meta_dir, k, f"ep{ns}x{ne}.jpg"))}
+
+    @Slot(str, result="QVariant")
     def show(self, k):
         with self._lock:
             sh = self._shows.get(k)

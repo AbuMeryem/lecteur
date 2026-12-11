@@ -54,6 +54,8 @@ def build():
     c = INK
     icons = {
         "play": f'<path fill="{c}" d="M7.2 4.6c0-1.2 1.3-1.9 2.3-1.3l10.3 6.4c1 .6 1 2 0 2.6L9.5 18.7c-1 .6-2.3-.1-2.3-1.3z"/>',
+        # « Episode suivant » : bouton blanc, triangle sombre
+        "play-dark": f'<path fill="{DARK}" d="M7.2 4.6c0-1.2 1.3-1.9 2.3-1.3l10.3 6.4c1 .6 1 2 0 2.6L9.5 18.7c-1 .6-2.3-.1-2.3-1.3z"/>',
         "pause": f'<rect fill="{c}" x="6" y="4" width="4.2" height="16" rx="1.3"/><rect fill="{c}" x="13.8" y="4" width="4.2" height="16" rx="1.3"/>',
         "back5": f'<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M12 5A8 8 0 1 1 5.07 9"/>'
                   f'<path fill="{c}" stroke="{c}" stroke-width="1" stroke-linejoin="round" d="M8.4 5l4.2-2.8v5.6z"/>'

@@ -77,6 +77,21 @@ Item {
         if (i < 0) i = 2
         setSpeed(speeds[Math.max(0, Math.min(speeds.length - 1, i + dir))])
     }
+    // « Episode suivant » : 30 s avant la fin d'un episode de plus de 5 min, si la suite existe
+    property var upNextInfo: null
+    property bool upNextDismissed: false
+    readonly property int upNextLead: 30000
+    readonly property bool upNextOn: !!upNextInfo && !upNextDismissed && !player.loop && !pip
+                                     && player.duration > 300000 && player.duration - smoothTime <= upNextLead
+                                     && (player.state === "playing" || player.state === "paused")
+    readonly property real upNextFill: clamp(0, 1 - (player.duration - smoothTime) / upNextLead, 1)
+    function playNext() {
+        if (!upNextInfo) return
+        const p = upNextInfo.path
+        upNextInfo = null
+        player.open(p)
+        wake()
+    }
     function toggleLoop() { player.setLoop(!player.loop); osd(player.loop ? "Lecture en boucle" : "Boucle désactivée") }
     function toggleFull() { setFull(!fenetre.fullScreen) }
     function setFull(on) {
@@ -149,7 +164,7 @@ Item {
 
     readonly property bool hoverControls: playGlass.hovered || optGlass.hovered || topGlass.hovered || timeline.hovered
                                           || backBtn.hovered || subMenu.hovered || audMenu.hovered || moreMenu.hovered
-                                          || volBubble.hovered || toast.hovered || pipGlass.hovered || pipExit.hovered
+                                          || volBubble.hovered || toast.hovered || upNext.hovered || pipGlass.hovered || pipExit.hovered
                                           || pipClose.hovered || pipTuck.hovered
     Timer {
         id: idle
@@ -162,16 +177,26 @@ Item {
     }
     Connections {
         target: player
-        function onStateChanged() { if (!player.playing) pv.uiShown = true; else idle.restart() }
+        function onStateChanged() {
+            if (!player.playing) pv.uiShown = true; else idle.restart()
+            // fin de l'episode, suite non refusee : on enchaine (comme Netflix quand le bouton est plein)
+            if (player.state === "ended" && pv.upNextInfo && !pv.upNextDismissed && !player.loop && player.duration > 300000)
+                pv.playNext()
+        }
         function onTimeChanged() {
             pv.smoothTime = player.time; clock.base = player.time; clock.t = 0
+            if (pv.upNextDismissed && player.duration - player.time > pv.upNextLead + 2000) pv.upNextDismissed = false   // retour en arriere
             // saut ailleurs que la position de reprise : le toast n'a plus de sens
             if (pv.toastShown && (player.time < pv.toastAt - 1500 || player.time > pv.toastAt + Motion.toastHold + 2000))
                 pv.toastShown = false
         }
         function onResumed(ms) { pv.toastAt = ms; pv.toastShown = true; toastTimer.restart() }
         function onNotice(t) { pv.osd(t) }
-        function onMediaChanged() { pv.openMenu = ""; pv.toastShown = false; pv.smoothTime = 0 }
+        function onMediaChanged() {
+            pv.openMenu = ""; pv.toastShown = false; pv.smoothTime = 0
+            pv.upNextDismissed = false
+            pv.upNextInfo = player.source ? medialib.nextEpisode(player.source) : null
+        }
     }
     // temps lisse entre deux releves de VLC (barre fluide)
     FrameAnimation {
@@ -503,6 +528,75 @@ Item {
                         id: rma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onClicked: { player.restart(); pv.toastShown = false }
                     }
+                }
+            }
+        }
+
+        // « Episode suivant » (facon lecteur web Netflix, 11/12) : 30 s avant la fin, en bas a droite,
+        // « Regarder le generique » + bouton blanc qui se remplit ; plein = fin de l'episode = on enchaine.
+        Item {
+            id: upNext
+            objectName: "upNext"
+            parent: pv                       // visible meme commandes masquees
+            z: 55
+            readonly property bool hovered: creditsMa.containsMouse || nextMa.containsMouse
+            visible: opacity > 0.001 && !pv.pip
+            // taille liee a l'ecran, comme Netflix (texte ~1,1 % de la largeur : 21 px en 1080p)
+            readonly property real fs: pv.clamp(15, pv.width * 0.011, 26)
+            width: upRow.implicitWidth; height: Math.round(fs * 2.75)
+            x: pv.width - pv.sideM - width
+            // au-dessus de la rangee du bas quand elle est la, sinon pres du bord
+            y: pv.height - height - (pv.controlsUp ? (pv.narrow ? 132 : 96) : pv.botM + 12)
+            Behavior on y { enabled: !Motion.reduced; SpringAnimation { spring: Motion.smoothSpring; damping: Motion.smoothDamping; epsilon: Motion.epsilon } }
+            Fade { target: upNext; on: pv.upNextOn && !pv.hideForZoom && !pv.morphing; inDuration: Motion.base; outDuration: Motion.slow }
+            readonly property real arrive: Motion.reduced ? 1 : upSpring.value
+            scale: Motion.materializeScale + (1 - Motion.materializeScale) * arrive
+            transformOrigin: Item.Right
+            transform: Translate { y: 8 * (1 - upNext.arrive) }
+            SpringValue { id: upSpring; duration: Motion.springDur / 1000; target: pv.upNextOn ? 1 : 0 }
+            Row {
+                id: upRow
+                height: parent.height; spacing: 12
+                Item {
+                    id: creditsBtn
+                    width: clab.implicitWidth + upNext.fs * 2.6; height: parent.height
+                    PressScale { target: creditsBtn; pressed: creditsMa.pressed; depth: 0.96 }
+                    Rectangle {
+                        anchors.fill: parent; radius: height / 2; color: "#6D6D6E"    // gris translucide de Netflix
+                        opacity: creditsMa.containsMouse ? 0.55 : 0.7
+                        Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                    }
+                    Label { id: clab; anchors.centerIn: parent; text: "Regarder le générique"; font.pixelSize: upNext.fs; weight: 600 }
+                    MouseArea {
+                        id: creditsMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: pv.upNextDismissed = true
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Regarder le générique"
+                }
+                Item {
+                    id: nextBtn
+                    objectName: "nextBtn"
+                    width: upNext.fs * 1.4 + 8 + nlab.implicitWidth + upNext.fs * 2.6; height: parent.height
+                    PressScale { target: nextBtn; pressed: nextMa.pressed; depth: 0.96 }
+                    // fond blanc a 55 %, rempli de blanc plein au rythme du temps restant
+                    Rectangle { anchors.fill: parent; radius: height / 2; color: "white"; opacity: nextMa.containsMouse ? 0.7 : 0.55 }
+                    Item {
+                        width: parent.width * pv.upNextFill; height: parent.height
+                        clip: true
+                        Rectangle { width: nextBtn.width; height: nextBtn.height; radius: height / 2; color: "white" }
+                    }
+                    Row {
+                        anchors.centerIn: parent; spacing: 8
+                        Icon { name: "play-dark"; width: upNext.fs * 1.4; height: width; anchors.verticalCenter: parent.verticalCenter }
+                        Label { id: nlab; anchors.verticalCenter: parent.verticalCenter; text: "Épisode suivant"; color: Theme.inkText; font.pixelSize: upNext.fs; weight: 600 }
+                    }
+                    MouseArea {
+                        id: nextMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: pv.playNext()
+                    }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: pv.upNextInfo ? "Épisode suivant : " + pv.upNextInfo.title : "Épisode suivant"
                 }
             }
         }
