@@ -502,7 +502,7 @@ Item {
                         Column {
                             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                             anchors.margins: 16; anchors.bottomMargin: 14
-                            spacing: 2
+                            spacing: 6
                             TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 30 }
                             HLabel {
                                 width: parent.width
@@ -566,7 +566,8 @@ Item {
                             }
                             Column {
                                 width: parent.width
-                                HLabel { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
+                                spacing: 6
+                                TitleLogo { width: parent.width; title: modelData.name; logo: modelData.logo || ""; logoH: 26 }
                                 HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                         text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
                             }
@@ -613,6 +614,7 @@ Item {
                             }
                             Column {
                                 width: parent.width
+                                spacing: 6
                                 TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 26 }
                                 HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                         text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
@@ -701,7 +703,8 @@ Item {
                         }
                         Column {
                             width: parent.width
-                            HLabel { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
+                            spacing: 6
+                            TitleLogo { width: parent.width; title: modelData.name; logo: modelData.logo || ""; logoH: 26 }
                             HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                     text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
                         }
@@ -741,6 +744,7 @@ Item {
                         }
                         Column {
                             width: parent.width
+                            spacing: 6
                             TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 26 }
                             HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                     text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }

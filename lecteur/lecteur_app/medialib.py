@@ -296,7 +296,8 @@ class MediaLib(QObject):
             return 0.0, False, 0
         dur, pos = it.get("duration", 0), it.get("position", 0)
         fin = bool(it.get("finished"))
-        return ((pos / dur) if dur and pos >= RESUME_MIN_MS else 0.0), fin, dur
+        # meme seuil que « Reprendre » (2 min) : Expendables 3 ouvert 23 s n'a pas de barre (12/12)
+        return ((pos / dur) if dur and pos >= self.IN_PROGRESS_MIN_MS else 0.0), fin, dur
 
     # ---------- expose a QML ----------
     @Property("QVariantList", notify=changed)
@@ -313,15 +314,18 @@ class MediaLib(QObject):
             for se, p in sh["eps"].items():
                 it = idx.get(os.path.normcase(p))
                 if it and it.get("last") and (last is None or it["last"] > last[0]):
-                    last = (it["last"], se, bool(it.get("finished")))
+                    last = (it["last"], se, bool(it.get("finished")), it.get("position", 0))
             if last:
-                _, se, fin = last
+                _, se, fin, pos = last
                 later = sorted(x for x in sh["eps"] if x > se)
-                if not fin:
+                if not fin and pos < self.IN_PROGRESS_MIN_MS:      # ouvert a peine : « a suivre », pas « en cours »
+                    nxt = f"S{se[0]}, É{se[1]} à suivre"
+                elif not fin:
                     nxt = f"S{se[0]}, É{se[1]} en cours"
                 elif later:
                     nxt = f"S{later[0][0]}, É{later[0][1]} à suivre"
             out.append({"key": k, "name": m.get("name") or sh["name"], "poster": _url(m.get("poster", "")),
+                        "logo": self._logo("tv", re.sub(r"\s*\((\d{4})\)$", "", sh["name"]), None),
                         "year": m.get("year", ""), "seasons": len(seasons), "episodes": len(sh["eps"]), "next": nxt})
         out.sort(key=lambda x: x["name"].lower())
         return out
