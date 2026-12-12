@@ -18,5 +18,6 @@ QtObject {
     readonly property color solidGlass: "#EB1C1C1E"   // #1C1C1E a 92 %
 
     readonly property string family: "Instrument Sans"
+    readonly property string homeFamily: "Mona Sans VF"   // accueil et fiches (typo B, 12/12)
     readonly property var tnum: ({ "tnum": 1 })
 }

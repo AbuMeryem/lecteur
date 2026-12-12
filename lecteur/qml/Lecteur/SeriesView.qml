@@ -74,7 +74,7 @@ Item {
                     id: backRow
                     x: 6; height: parent.height; spacing: 4
                     Icon { name: "chev"; width: 20; height: 20; anchors.verticalCenter: parent.verticalCenter }
-                    Label { anchors.verticalCenter: parent.verticalCenter; text: "Vidéos"; weight: 600 }
+                    HLabel { anchors.verticalCenter: parent.verticalCenter; text: "Vidéos"; weight: 600 }
                 }
                 MouseArea { id: bma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: sv.backRequested() }
                 PressScale { target: back; pressed: bma.pressed; depth: 0.97 }
@@ -106,17 +106,17 @@ Item {
                         width: parent.width
                         text: sv.info ? sv.info.name : ""
                         color: Theme.ink
-                        font.family: Theme.family
+                        font.family: Theme.homeFamily
                         readonly property int px: Math.round(sv.clamp(30, sv.width * 0.044, 48))
                         font.pixelSize: px
-                        font.weight: 650
-                        font.variableAxes: ({ "wght": 650, "wdth": 92 })
-                        font.letterSpacing: -0.025 * px
+                        font.weight: 800
+                        font.variableAxes: ({ "wght": 800, "wdth": 75, "opsz": 0 })
+                        font.letterSpacing: -0.02 * px
                         lineHeight: 1.05
                         wrapMode: Text.Wrap
                     }
                     Item { width: 1; height: 10 }
-                    Label {
+                    HLabel {
                         width: parent.width
                         color: Theme.dim
                         tabular: true
@@ -137,7 +137,8 @@ Item {
                         visible: text !== ""
                         text: sv.info ? sv.info.summary : ""
                         color: Theme.dim
-                        font.family: Theme.family
+                        font.family: Theme.homeFamily
+                        font.variableAxes: ({ "wght": 400, "wdth": 100, "opsz": 0 })
                         font.pixelSize: 15
                         lineHeight: 1.35
                         wrapMode: Text.WordWrap
@@ -158,7 +159,7 @@ Item {
                                 onPaint: { const c = getContext("2d"); c.reset(); c.fillStyle = Theme.inkText
                                            c.beginPath(); c.moveTo(1, 0.5); c.lineTo(12, 7); c.lineTo(1, 13.5); c.closePath(); c.fill() }
                             }
-                            Label {
+                            HLabel {
                                 anchors.verticalCenter: parent.verticalCenter
                                 font.pixelSize: 14; weight: 600; color: Theme.inkText
                                 text: sv.nxt ? (sv.nxt.progress > 0 ? "Reprendre" : "Lecture") + " S" + sv.nxt.season + " É" + sv.nxt.number : ""
@@ -198,7 +199,7 @@ Item {
                                 opacity: pill.on ? 1 : pmaS.containsMouse ? 0.12 : 0.07
                                 Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
                             }
-                            Label {
+                            HLabel {
                                 id: plab; anchors.centerIn: parent
                                 text: "Saison " + modelData.number
                                 font.pixelSize: 14; weight: 600; tabular: true
@@ -255,7 +256,7 @@ Item {
                             y: 12 + Math.max(0, (et.height - height) / 2)
                             width: ep.width - x - 16
                             spacing: 4
-                            Label {
+                            HLabel {
                                 width: parent.width
                                 text: modelData.number + ". " + modelData.title
                                 weight: 600
@@ -266,14 +267,15 @@ Item {
                                 visible: text !== ""
                                 text: modelData.summary
                                 color: Theme.dim
-                                font.family: Theme.family
+                                font.family: Theme.homeFamily
+                                font.variableAxes: ({ "wght": 400, "wdth": 100, "opsz": 0 })
                                 font.pixelSize: 14
                                 lineHeight: 1.3
                                 wrapMode: Text.WordWrap
                                 maximumLineCount: 2
                                 elide: Text.ElideRight
                             }
-                            Label {
+                            HLabel {
                                 font.pixelSize: 13
                                 color: Theme.faint
                                 tabular: true

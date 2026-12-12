@@ -428,15 +428,20 @@ class MediaLib(QObject):
     @Property("QVariant", notify=changed)
     def upNext(self):
         """La video entamee en dernier (« Reprendre »), sinon l'episode qui suit le dernier fini (« A suivre »)."""
+        from .library import RESUME_MIN_MS
         lib = self.library
         r = lib._resume_item()
-        if r:
+        if r and r.get("position", 0) >= RESUME_MIN_MS:
             v = lib._view(r)
             path, kind = r["path"], "resume"
             image = v["thumb"]
         else:
-            last = next(iter(lib._visible()), None)
-            nx = self.nextEpisode(last["path"]) if last else None
+            # ouverte a peine (S3E1, 3 s) : rien a reprendre, c'est l'episode « A suivre » lui-meme (12/12)
+            if r:
+                nx = {"path": r["path"]}
+            else:
+                last = next(iter(lib._visible()), None)
+                nx = self.nextEpisode(last["path"]) if last else None
             if not nx:
                 return None
             path, kind, v = nx["path"], "next", None
@@ -478,13 +483,34 @@ class MediaLib(QObject):
             v["title"], v["sub"] = v["name"], ""
         return v
 
+    # « Reprendre » (12/12, retour du fondateur) : une video ouverte quelques secondes n'est pas « en cours »
+    # (Expendables 3 a 23 s), et un episode depasse ne l'est plus (S2E17 entame puis E18 a E23 vus) : seul
+    # l'episode le plus recent de chaque serie peut y figurer. Seuil : 2 min (ref. Netflix / Apple TV : une
+    # ouverture breve ne cree pas de « Reprendre »).
+    IN_PROGRESS_MIN_MS = 120_000
+
     def _in_progress(self):
-        from .library import RESUME_MIN_MS
         lib = self.library
         hero = lib._resume_item()
-        return [it for it in lib._visible()
-                if it is not hero and not it.get("finished") and it.get("position", 0) >= RESUME_MIN_MS
-                and it.get("thumb") and os.path.isfile(it["thumb"])][:12]
+        seen_shows = set()
+        hinfo = parse(hero["path"]) if hero else None
+        if hinfo and hinfo[0] == "episode":
+            seen_shows.add(_key(hinfo[1]))
+        out = []
+        for it in lib._visible():                      # du plus recent au plus ancien
+            info = parse(it["path"])
+            show = _key(info[1]) if info[0] == "episode" else None
+            ok = (it is not hero and not it.get("finished")
+                  and it.get("position", 0) >= self.IN_PROGRESS_MIN_MS
+                  and show not in seen_shows
+                  and it.get("thumb") and os.path.isfile(it["thumb"]))
+            if show is not None:
+                seen_shows.add(show)                   # les episodes plus anciens de cette serie sont depasses
+            if ok:
+                out.append(it)
+            if len(out) >= 12:
+                break
+        return out
 
     @Property("QVariantList", notify=changed)
     def inProgress(self):

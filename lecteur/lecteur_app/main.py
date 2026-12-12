@@ -30,7 +30,7 @@ def parse_args(argv):
 def load_fonts():
     from PySide6.QtGui import QFontDatabase
     fams = set()
-    for f in ("InstrumentSans-VF.ttf", "InstrumentSans-Italic-VF.ttf", "Inter-VF.ttf"):
+    for f in ("InstrumentSans-VF.ttf", "InstrumentSans-Italic-VF.ttf", "Inter-VF.ttf", "MonaSans-VF.ttf"):
         fid = QFontDatabase.addApplicationFont(os.path.join(paths.FONTS, f))
         if fid >= 0:
             fams.update(QFontDatabase.applicationFontFamilies(fid))

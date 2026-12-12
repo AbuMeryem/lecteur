@@ -9,6 +9,8 @@ Item {
     property real ring2A: 0.25            // anneau sombre au-dela
     property color fill: Theme.player
     property real zoom: 1.0                // recadrage supplementaire (1 = cover strict)
+    property real panX: 0                  // parallaxe -1..1 : glisse le recadrage dans la marge du zoom
+    property real panY: 0
     readonly property bool ready: img.status === Image.Ready
     readonly property int m: 2
 
@@ -35,7 +37,9 @@ Item {
             let du = 1, dv = 1
             if (ia > ra) du = ra / ia; else dv = ia / ra
             du /= r.zoom; dv /= r.zoom
-            return Qt.vector4d((1 - du) / 2, (1 - dv) / 2, du, dv)
+            const mu = (1 - du) / 2, mv = (1 - dv) / 2
+            const su = du * (r.zoom - 1) / 2, sv = dv * (r.zoom - 1) / 2   // marge creee par le zoom
+            return Qt.vector4d(mu + r.panX * su, mv + r.panY * sv, du, dv)
         }
         property vector4d fill: Qt.vector4d(r.fill.r, r.fill.g, r.fill.b, r.fill.a)
         property real hasImage: img.status === Image.Ready ? 1 : 0

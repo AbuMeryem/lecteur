@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Effects
 
 // Ecran d'accueil (direction validee le 11/12/2026 : « l'accueil de l'app TV d'Apple, pose sur la laque noire
 // du logo »). Vitrine plein cadre « A suivre » / « Reprendre » (ref. app TV tvOS 26, billboard Netflix), puis
@@ -61,7 +62,8 @@ Item {
     readonly property real heroH: Math.round(clamp(440, Math.min(height * 0.74, width * 0.47), 780))
     readonly property real secGap: Math.round(clamp(36, width * 0.036, 56))
 
-    Rectangle { anchors.fill: parent; color: Theme.home }
+    // fond : la houle d'ALMYS aux couleurs du logo (12/12) ; a l'arret pendant la lecture
+    Houle { anchors.fill: parent; running: home.visible && home.opacity > 0 }
 
     Flickable {
         id: flick
@@ -92,7 +94,9 @@ Item {
                 opacity: status === Image.Ready ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: Motion.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut } }
             }
-            // fondu vers la laque : a gauche pour le texte, en bas pour les rangees
+            // fondus (maquette accueil2, 12/12) : a gauche, la houle passe au noir laque avant la photo, qui reste
+            // entiere ; en bas, la photo se fond dans la laque puis la houle revient sous la vitrine. Pas de voile
+            // en haut : les commandes sont en verre, elles se lisent seules.
             Item {
                 anchors.fill: parent
                 opacity: home.coverHero ? 0 : 1
@@ -101,29 +105,54 @@ Item {
                     anchors.fill: parent
                     gradient: Gradient {
                         orientation: Gradient.Horizontal
-                        GradientStop { position: 0; color: Theme.home }
-                        GradientStop { position: home.narrow ? 0 : 0.2; color: Theme.home }
-                        GradientStop { position: home.narrow ? 0.3 : 0.38; color: "#DB080706" }
-                        GradientStop { position: home.narrow ? 0.7 : 0.66; color: "#33080706" }
+                        GradientStop { position: 0; color: home.narrow ? Theme.home : "#00080706" }
+                        GradientStop { position: home.narrow ? 0 : 0.16; color: Theme.home }
+                        GradientStop { position: home.narrow ? 0.05 : 0.24; color: Theme.home }
+                        GradientStop { position: home.narrow ? 0.3 : 0.38; color: "#D9080706" }
+                        GradientStop { position: home.narrow ? 0.7 : 0.64; color: "#33080706" }
                         GradientStop { position: 1; color: "#00080706" }
                     }
                 }
-                Rectangle {
-                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                    height: Math.round(parent.height * 0.5)
-                    gradient: Gradient {
-                        GradientStop { position: 0; color: "#00080706" }
-                        GradientStop { position: 0.55; color: "#B3080706" }
-                        GradientStop { position: 1; color: Theme.home }
-                    }
-                }
-                // en haut : assez sombre pour la barre, quelle que soit l'image
-                Rectangle {
+                // bas de la photo puis retour de la houle, avec un bord gauche fondu (pas de marche)
+                Item {
                     anchors.left: parent.left; anchors.right: parent.right
-                    height: home.headH + 40
+                    y: Math.round(parent.height * 0.5)
+                    height: parent.height - y + 260
+                    layer.enabled: true
+                    layer.effect: MultiEffect {
+                        maskEnabled: true
+                        maskSource: bottomMask
+                        maskThresholdMin: 0.0
+                        maskSpreadAtMin: 1.0
+                    }
+                    Column {
+                        anchors.fill: parent
+                        Rectangle {
+                            width: parent.width; height: parent.height - 260
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: "#00080706" }
+                                GradientStop { position: 0.55; color: "#CC080706" }
+                                GradientStop { position: 1; color: Theme.home }
+                            }
+                        }
+                        Rectangle {
+                            width: parent.width; height: 260
+                            gradient: Gradient {
+                                GradientStop { position: 0; color: Theme.home }
+                                GradientStop { position: 1; color: "#00080706" }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    id: bottomMask
+                    visible: false
+                    layer.enabled: true
+                    width: parent.width; height: 8
                     gradient: Gradient {
-                        GradientStop { position: 0; color: "#8C080706" }
-                        GradientStop { position: 1; color: "#00080706" }
+                        orientation: Gradient.Horizontal
+                        GradientStop { position: 0; color: home.narrow ? "#FFFFFFFF" : "#00FFFFFF" }
+                        GradientStop { position: 0.22; color: "#FFFFFFFF" }
                     }
                 }
             }
@@ -161,7 +190,7 @@ Item {
                     smooth: true; mipmap: true
                     anchors.verticalCenter: parent.verticalCenter
                 }
-                Label {
+                HLabel {
                     text: "WatchTheHeck"
                     font.pixelSize: 17; weight: 600
                     font.letterSpacing: -0.17
@@ -200,7 +229,7 @@ Item {
                             width: tl.implicitWidth + 32; height: 36
                             readonly property bool on: home.tab === modelData[0]
                             Component.onCompleted: { if (index === 0) home.tHome = tb; else if (index === 1) home.tSeries = tb; else home.tFilms = tb }
-                            Label {
+                            HLabel {
                                 id: tl
                                 anchors.centerIn: parent
                                 text: modelData[1]; weight: 600
@@ -226,7 +255,7 @@ Item {
                     backdrop: heroBack
                     width: flab.implicitWidth + 36; height: 44
                     radius: 22
-                    Label { id: flab; anchors.centerIn: parent; text: "Ajouter un dossier"; weight: 600 }
+                    HLabel { id: flab; anchors.centerIn: parent; text: "Ajouter un dossier"; weight: 600 }
                     MouseArea { id: fma2; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.addFolderRequested() }
                     PressScale { target: folderBtn; pressed: fma2.pressed; depth: 0.96 }
                     Accessible.role: Accessible.Button
@@ -238,7 +267,7 @@ Item {
                     backdrop: heroBack
                     width: olab.implicitWidth + 36; height: 44
                     radius: 22
-                    Label { id: olab; anchors.centerIn: parent; text: "Ouvrir un fichier"; weight: 600 }
+                    HLabel { id: olab; anchors.centerIn: parent; text: "Ouvrir un fichier"; weight: 600 }
                     MouseArea { id: oma; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.openRequested() }
                     PressScale { target: openBtn; pressed: oma.pressed; depth: 0.96 }
                     Accessible.role: Accessible.Button
@@ -265,7 +294,7 @@ Item {
             transform: Translate { y: heroText.rise }
             Reveal { target: heroText; rank: 0; page: home }
 
-            Label {
+            HLabel {
                 text: home.up && home.up.kind === "resume" ? "Reprendre" : "À suivre"
                 weight: 600; color: Theme.dim
             }
@@ -274,18 +303,18 @@ Item {
                 width: parent.width
                 text: home.up ? home.up.title : ""
                 color: Theme.ink
-                font.family: Theme.family
-                readonly property int px: Math.round(home.clamp(40, home.width * 0.053, 92))
+                font.family: Theme.homeFamily
+                readonly property int px: Math.round(home.clamp(44, home.width * 0.058, 100))
                 font.pixelSize: px
-                font.weight: 650
-                font.variableAxes: ({ "wght": 650, "wdth": 80 })
-                font.letterSpacing: -0.025 * px
-                lineHeight: 0.98
+                font.weight: 800
+                font.variableAxes: ({ "wght": 800, "wdth": 75, "opsz": 0 })
+                font.letterSpacing: -0.02 * px
+                lineHeight: 0.92
                 wrapMode: Text.Wrap
                 maximumLineCount: 2
                 elide: Text.ElideRight
             }
-            Label {
+            HLabel {
                 width: parent.width
                 text: home.up ? home.up.meta : ""
                 font.pixelSize: 16; weight: 600; tabular: true
@@ -300,14 +329,15 @@ Item {
                     Rectangle { anchors.fill: parent; radius: 2; color: "#38F7F5F3" }
                     Rectangle { width: parent.width * (home.up ? home.up.progress : 0); height: 4; radius: 2; color: Theme.ink }
                 }
-                Label { text: home.up ? home.remain(home.up.remaining) : ""; font.pixelSize: 14; weight: 600; color: Theme.dim; tabular: true }
+                HLabel { text: home.up ? home.remain(home.up.remaining) : ""; font.pixelSize: 14; weight: 600; color: Theme.dim; tabular: true }
             }
             Text {
                 width: Math.min(parent.width, 540)
                 visible: !!home.up && home.up.summary !== "" && !home.narrow
                 text: home.up ? home.up.summary : ""
                 color: "#B8F7F5F3"
-                font.family: Theme.family
+                font.family: Theme.homeFamily
+                font.variableAxes: ({ "wght": 400, "wdth": 100, "opsz": 0 })
                 font.pixelSize: 16
                 lineHeight: 1.4
                 wrapMode: Text.WordWrap
@@ -321,14 +351,19 @@ Item {
                     id: playBtn
                     objectName: "heroPlay"
                     width: playRow.implicitWidth + 50; height: 52
-                    Rectangle { anchors.fill: parent; radius: 26; color: Theme.ink; opacity: pma.containsMouse ? 1 : 0.94 }
+                    property real hov: pma.containsMouse && !Motion.reduced ? 1 : 0
+                    Behavior on hov { NumberAnimation { duration: playBtn.hov > 0.5 ? 350 : 300; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0.9, 0.25, 1.12, 1, 1] } }
+                    RectangularShadow { anchors.fill: parent; radius: 26; offset.y: 10; blur: 24; spread: -8; color: "#000000"; opacity: 0.7 * playBtn.hov; visible: opacity > 0.01 }
+                    Rectangle { anchors.centerIn: parent; width: parent.width + 8; height: parent.height + 8; radius: 30; color: "transparent"; border.width: 4; border.color: "#1FF7F5F3"; opacity: playBtn.hov }
+                    Rectangle { anchors.fill: parent; radius: 26; color: pma.containsMouse ? "#FFFFFF" : Theme.ink; Behavior on color { ColorAnimation { duration: 200 } } }
+                    transform: Scale { origin.x: playBtn.width / 2; origin.y: playBtn.height / 2; xScale: 1 + 0.04 * playBtn.hov; yScale: xScale }
                     Row {
                         id: playRow
                         anchors.centerIn: parent
                         anchors.horizontalCenterOffset: -2
                         spacing: 10
-                        Icon { name: "play-dark"; width: 18; height: 18; anchors.verticalCenter: parent.verticalCenter }
-                        Label { text: home.up && home.up.kind === "resume" ? "Reprendre" : "Lecture"; font.pixelSize: 17; weight: 650; color: Theme.inkText }
+                        Icon { name: "play-dark"; width: 18; height: 18; anchors.verticalCenter: parent.verticalCenter; transform: Translate { x: 2 * playBtn.hov } }
+                        HLabel { text: home.up && home.up.kind === "resume" ? "Reprendre" : "Lecture"; font.pixelSize: 17; weight: 650; color: Theme.inkText }
                     }
                     MouseArea { id: pma; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                 onClicked: if (home.up) home.playRequested(home.up.path, home.up.kind === "resume") }
@@ -342,7 +377,7 @@ Item {
                     backdrop: heroBack
                     width: alab.implicitWidth + 48; height: 52
                     radius: 26
-                    Label { id: alab; anchors.centerIn: parent; text: "Tous les épisodes"; font.pixelSize: 17; weight: 600 }
+                    HLabel { id: alab; anchors.centerIn: parent; text: "Tous les épisodes"; font.pixelSize: 17; weight: 600 }
                     MouseArea { id: ama; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.openShow(home.up.show) }
                     PressScale { target: allEps; pressed: ama.pressed; depth: 0.96 }
                     Accessible.role: Accessible.Button
@@ -372,21 +407,22 @@ Item {
                 Text {
                     text: "Vidéos"
                     color: Theme.ink
-                    font.family: Theme.family
+                    font.family: Theme.homeFamily
                     readonly property int px: Math.round(home.clamp(40, home.width * 0.053, 76))
                     font.pixelSize: px
-                    font.weight: 650
-                    font.variableAxes: ({ "wght": 650, "wdth": 80 })
-                    font.letterSpacing: -0.025 * px
+                    font.weight: 800
+                    font.variableAxes: ({ "wght": 800, "wdth": 75, "opsz": 0 })
+                    font.letterSpacing: -0.02 * px
                     bottomPadding: 12
                 }
-                Label { text: "Aucune vidéo pour l’instant"; font.pixelSize: 22; weight: 600 }
+                HLabel { text: "Aucune vidéo pour l’instant"; font.pixelSize: 22; weight: 600 }
                 Text {
                     width: parent.width
                     text: "Ajoutez votre dossier de vidéos, ouvrez un fichier ou glissez-le dans cette fenêtre. Ce que vous regardez apparaîtra ici, avec l’endroit où vous vous êtes arrêté."
                     wrapMode: Text.WordWrap
                     color: Theme.dim
-                    font.family: Theme.family
+                    font.family: Theme.homeFamily
+                    font.variableAxes: ({ "wght": 400, "wdth": 100, "opsz": 0 })
                     font.pixelSize: 16
                     lineHeight: 1.4
                 }
@@ -398,12 +434,12 @@ Item {
                 visible: home.tab !== "home"
                 text: home.tab === "series" ? "Séries" : "Films"
                 color: Theme.ink
-                font.family: Theme.family
+                font.family: Theme.homeFamily
                 readonly property int px: Math.round(home.clamp(40, home.width * 0.045, 72))
                 font.pixelSize: px
-                font.weight: 650
-                font.variableAxes: ({ "wght": 650, "wdth": 80 })
-                font.letterSpacing: -0.025 * px
+                font.weight: 800
+                font.variableAxes: ({ "wght": 800, "wdth": 75, "opsz": 0 })
+                font.letterSpacing: -0.02 * px
                 property real rise: 0
                 transform: Translate { y: pageTitle.rise }
                 Reveal { target: pageTitle; rank: 0; page: home }
@@ -418,7 +454,7 @@ Item {
                 property real rise: 0
                 transform: Translate { y: resumeSec.rise }
                 Reveal { target: resumeSec; rank: 1; page: home }
-                Label { text: "Reprendre"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
+                HLabel { text: "Reprendre"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
                 ListView {
                     id: resumeShelf
                     objectName: "resumeShelf"
@@ -438,6 +474,7 @@ Item {
                         width: home.cardW; height: home.cardW * 9 / 16
                         source: modelData.thumb
                         accessibleName: "Reprendre " + modelData.title
+                        playCue: true
                         onClicked: home.playRequested(modelData.path, false)
                         Rectangle {
                             anchors.fill: parent
@@ -451,8 +488,8 @@ Item {
                             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                             anchors.margins: 16; anchors.bottomMargin: 14
                             spacing: 2
-                            Label { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
-                            Label {
+                            HLabel { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                            HLabel {
                                 width: parent.width
                                 text: (modelData.sub ? modelData.sub + " · " : "") + home.remain(modelData.remaining)
                                 font.pixelSize: 14; weight: 600; color: "#BFF7F5F3"; tabular: true
@@ -486,7 +523,7 @@ Item {
                     width: shelves.together ? shelves.showsNat + home.gap : shelves.width
                     spacing: 18
                     bottomPadding: shelves.together ? 0 : home.secGap - home.gap
-                    Label { text: "Séries"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
+                    HLabel { text: "Séries"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
                     ListView {
                         id: showsShelf
                         objectName: "showsShelf"
@@ -514,8 +551,8 @@ Item {
                             }
                             Column {
                                 width: parent.width
-                                Label { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
-                                Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                                HLabel { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
+                                HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                         text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
                             }
                         }
@@ -525,7 +562,7 @@ Item {
                     visible: medialib.films.length > 0
                     width: shelves.together ? shelves.width - (medialib.shows.length > 0 ? shelves.showsNat + 2 * home.gap : 0) : shelves.width
                     spacing: 18
-                    Label { text: "Films"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
+                    HLabel { text: "Films"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22 }
                     ListView {
                         id: filmsShelf
                         objectName: "filmsShelf"
@@ -561,8 +598,8 @@ Item {
                             }
                             Column {
                                 width: parent.width
-                                Label { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
-                                Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                                HLabel { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                                HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                         text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
                             }
                         }
@@ -579,7 +616,7 @@ Item {
                 property real rise: 0
                 transform: Translate { y: othersSec.rise }
                 Reveal { target: othersSec; rank: 3; page: home }
-                Label { text: medialib.hasAny ? "Autres fichiers" : "Récents"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22; height: 40 }
+                HLabel { text: medialib.hasAny ? "Autres fichiers" : "Récents"; font.pixelSize: 22; weight: 650; font.letterSpacing: -0.22; height: 40 }
                 Grid {
                     id: othersGrid
                     x: -12
@@ -603,10 +640,10 @@ Item {
                                 x: 12
                                 anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - 24 - durLab.implicitWidth - 16
-                                Label { width: parent.width; text: modelData.title; weight: 600; elide: Text.ElideMiddle; horizontalAlignment: Text.AlignLeft }
-                                Label { width: parent.width; text: modelData.sub ? modelData.sub : modelData.folder; font.pixelSize: 14; color: Theme.dim; horizontalAlignment: Text.AlignLeft }
+                                HLabel { width: parent.width; text: modelData.title; weight: 600; elide: Text.ElideMiddle; horizontalAlignment: Text.AlignLeft }
+                                HLabel { width: parent.width; text: modelData.sub ? modelData.sub : modelData.folder; font.pixelSize: 14; color: Theme.dim; horizontalAlignment: Text.AlignLeft }
                             }
-                            Label {
+                            HLabel {
                                 id: durLab
                                 anchors.right: parent.right; anchors.rightMargin: 12
                                 anchors.verticalCenter: parent.verticalCenter
@@ -649,8 +686,8 @@ Item {
                         }
                         Column {
                             width: parent.width
-                            Label { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
-                            Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                            HLabel { width: parent.width; text: modelData.name; font.pixelSize: 16; weight: 650 }
+                            HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                     text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
                         }
                     }
@@ -689,8 +726,8 @@ Item {
                         }
                         Column {
                             width: parent.width
-                            Label { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
-                            Label { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
+                            HLabel { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                            HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                     text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
                         }
                     }
