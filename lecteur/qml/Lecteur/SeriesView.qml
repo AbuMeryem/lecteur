@@ -102,7 +102,22 @@ Item {
                     x: poster.width + sv.clamp(20, sv.width * 0.03, 40)
                     width: parent.width - x
                     anchors.verticalCenter: poster.verticalCenter
+                    Image {
+                        id: showLogo
+                        readonly property bool on: status === Image.Ready
+                        source: sv.info && sv.info.logo ? sv.info.logo : ""
+                        visible: on
+                        width: Math.min(parent.width, Math.round(sv.clamp(240, sv.width * 0.26, 420)))
+                        height: on ? Math.min(Math.round(sv.clamp(80, sv.width * 0.08, 130)),
+                                              width * implicitHeight / Math.max(1, implicitWidth)) : 0
+                        fillMode: Image.PreserveAspectFit
+                        horizontalAlignment: Image.AlignLeft
+                        verticalAlignment: Image.AlignBottom
+                        smooth: true; mipmap: true; asynchronous: true; cache: true
+                        Accessible.name: sv.info ? sv.info.name : ""
+                    }
                     Text {
+                        visible: !showLogo.on
                         width: parent.width
                         text: sv.info ? sv.info.name : ""
                         color: Theme.ink

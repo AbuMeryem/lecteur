@@ -334,6 +334,7 @@ class MediaLib(QObject):
         for f in films:
             prog, fin, dur = self._progress(f["path"])
             out.append({"path": f["path"], "title": f["title"], "year": f["year"] or "",
+                        "logo": self._logo("movie", f["title"], f["year"]),
                         "thumb": _url(self._film_thumb(f["path"])), "progress": prog, "finished": fin,
                         "duration": dur or self._file_ms(f["path"])})
         return out
@@ -415,6 +416,36 @@ class MediaLib(QObject):
         jobs.background(work)
         return ""
 
+    def _logo(self, kind, name, year=None):
+        """Vrai logo du titre (TMDB, francais d'abord), en cache disque. « » : pas de logo (encore), le QML
+        ecrit alors le titre. Un echec est retenu 7 jours pour ne pas interroger TMDB a chaque affichage."""
+        from . import tmdb
+        k = f"{kind}-{_key(name)}" + (f"-{year}" if year and kind == "movie" else "")
+        d = os.path.join(self.meta_dir, "logos")
+        dest = os.path.join(d, k + ".png")
+        if os.path.isfile(dest):
+            return _url(dest)
+        none = dest[:-4] + ".aucun"
+        if (os.environ.get("LECTEUR_HORS_LIGNE") == "1" or not tmdb.cle() or dest in self._vitrine_busy
+                or (os.path.isfile(none) and time.time() - os.path.getmtime(none) < 7 * 86400)):
+            return ""
+        self._vitrine_busy.add(dest)
+
+        def work():
+            try:
+                os.makedirs(d, exist_ok=True)
+                url = tmdb.logo_url(kind, name, year, UA)
+                if url and self._download(url, dest):
+                    self.changed.emit()
+                elif not url:
+                    open(none, "w").close()
+            except Exception:
+                pass                                  # hors ligne : on reessaiera au prochain affichage
+            finally:
+                self._vitrine_busy.discard(dest)
+        jobs.background(work)
+        return ""
+
     @staticmethod
     def _duree(ms):
         m = round((ms or 0) / 60000)
@@ -462,10 +493,12 @@ class MediaLib(QObject):
             with self._lock:
                 out["show"] = k if k in self._shows else ""
             out["title"] = m.get("name") or show
+            out["logo"] = self._logo("tv", re.sub(r"\s*\((\d{4})\)$", "", show), None)
             out["meta"] = " · ".join(x for x in (f"Saison {s}, épisode {e}", me.get("title", ""), self._duree(dur)) if x)
             out["summary"] = me.get("summary", "")
         else:
             out["title"] = info[1]
+            out["logo"] = self._logo("movie", info[1], info[2]) if info[0] == "film" else ""
             out["meta"] = " · ".join(x for x in (str(info[2]) if info[2] else "", self._duree(self._file_ms(path) or (v or {}).get("duration", 0))) if x)
         return out
 
@@ -474,13 +507,18 @@ class MediaLib(QObject):
         v = self.library._view(it)
         info = parse(it["path"])
         known = os.path.normcase(it["path"]) in self._known()
+        v["logo"] = ""
         if info[0] == "episode":
             m = self._meta(_key(info[1])) or {}
             v["title"], v["sub"] = m.get("name") or info[1], f"S{info[2]}, É{info[3]}"
+            v["logo"] = self._logo("tv", re.sub(r"\s*\((\d{4})\)$", "", info[1]), None)
         elif known:
             v["title"], v["sub"] = info[1], ""
+            v["logo"] = self._logo("movie", info[1], info[2])
         else:
             v["title"], v["sub"] = v["name"], ""
+            if info[0] == "film" and info[2] and not re.search(r"\d{4}-\d{2}-\d{2}", it["path"]):   # pas « WhatsApp Audio 2026-12-04 »          # hors bibliotheque mais nomme comme un film (titre + annee)
+                v["logo"] = self._logo("movie", info[1], info[2])
         return v
 
     # « Reprendre » (12/12, retour du fondateur) : une video ouverte quelques secondes n'est pas « en cours »
@@ -597,7 +635,8 @@ class MediaLib(QObject):
             i = next((i for i, ep in enumerate(flat) if ep["season"] == ls and ep["number"] == le), None)
             if i is not None:
                 nxt = flat[i + 1] if lfin and i + 1 < len(flat) else flat[i]
-        return {"key": k, "name": m.get("name") or sh["name"], "summary": m.get("summary", ""),
+        return {"key": k, "name": m.get("name") or sh["name"], "logo": self._logo("tv", re.sub(r"\s*\((\d{4})\)$", "", sh["name"]), None),
+                "summary": m.get("summary", ""),
                 "year": m.get("year", ""), "genres": m.get("genres", []), "poster": _url(m.get("poster", "")),
                 "seasons": [{"number": s, "episodes": seasons[s]} for s in sorted(seasons)],
                 "next": nxt}

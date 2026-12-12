@@ -298,8 +298,23 @@ Item {
                 text: home.up && home.up.kind === "resume" ? "Reprendre" : "À suivre"
                 weight: 600; color: Theme.dim
             }
+            Image {
+                id: heroLogo
+                readonly property bool on: status === Image.Ready
+                source: home.up && home.up.logo ? home.up.logo : ""
+                visible: on
+                width: Math.min(parent.width * 0.86, Math.round(home.clamp(300, home.width * 0.30, 520)))
+                height: on ? Math.min(Math.round(home.clamp(110, home.width * 0.10, 170)),
+                                      width * implicitHeight / Math.max(1, implicitWidth)) : 0
+                fillMode: Image.PreserveAspectFit
+                horizontalAlignment: Image.AlignLeft
+                verticalAlignment: Image.AlignBottom
+                smooth: true; mipmap: true; asynchronous: true; cache: true
+                Accessible.name: home.up ? home.up.title : ""
+            }
             Text {
                 id: heroTitle
+                visible: !heroLogo.on
                 width: parent.width
                 text: home.up ? home.up.title : ""
                 color: Theme.ink
@@ -488,7 +503,7 @@ Item {
                             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                             anchors.margins: 16; anchors.bottomMargin: 14
                             spacing: 2
-                            HLabel { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                            TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 30 }
                             HLabel {
                                 width: parent.width
                                 text: (modelData.sub ? modelData.sub + " · " : "") + home.remain(modelData.remaining)
@@ -598,7 +613,7 @@ Item {
                             }
                             Column {
                                 width: parent.width
-                                HLabel { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                                TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 26 }
                                 HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                         text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
                             }
@@ -726,7 +741,7 @@ Item {
                         }
                         Column {
                             width: parent.width
-                            HLabel { width: parent.width; text: modelData.title; font.pixelSize: 16; weight: 650 }
+                            TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 26 }
                             HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
                                     text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
                         }

@@ -44,7 +44,7 @@ a = Analysis(
     pathex=[HERE],
     binaries=[(FFMPEG, "ffmpeg")],
     datas=[("qml", "qml"), ("assets", "assets")],
-    hiddenimports=["pycaw", "pycaw.pycaw", "comtypes", "comtypes.client", "PySide6.QtMultimedia", "PySide6.QtNetwork", "PySide6.QtQuick", "PySide6.QtQml",
+    hiddenimports=["lecteur_app._tmdb_cle", "pycaw", "pycaw.pycaw", "comtypes", "comtypes.client", "PySide6.QtMultimedia", "PySide6.QtNetwork", "PySide6.QtQuick", "PySide6.QtQml",
                    "PySide6.QtSvg"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
               "PySide6.Qt3DCore", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtWidgets",
