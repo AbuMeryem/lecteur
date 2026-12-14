@@ -925,7 +925,9 @@ class Player(QObject):
         m = self.mp.get_media()
         if m is not None and m.get_stats(s):
             return {"decoded_video": s.decoded_video, "displayed": s.displayed_pictures, "lost": s.lost_pictures,
-                    "audio_played": s.played_abuffers, "audio_lost": s.lost_abuffers}
+                    "audio_played": s.played_abuffers, "audio_lost": s.lost_abuffers,
+                    "audio_decoded": s.decoded_audio, "read_bytes": s.read_bytes, "demux_bytes": s.demux_read_bytes,
+                    "corrupted": s.demux_corrupted, "discontinuity": s.demux_discontinuity}
         return {}
 
     def shutdown(self):

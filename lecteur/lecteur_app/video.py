@@ -28,6 +28,7 @@ PIXFMT = QVideoFrameFormat.PixelFormat.Format_BGRX8888   # RV32 = B,G,R,X en mem
 TEN_BIT = {b"I0AL", b"I0AB", b"P010", b"P016", b"I2AL", b"I4AL", b"DX10", b"DXA0"}
 
 _lib = None
+GAP = float(os.environ.get("LECTEUR_SACCADE_SEUIL", "0.15"))     # trou entre deux images signale a saccades.py
 
 
 def _libvlc(vlc_dir):
@@ -257,7 +258,7 @@ class VideoBridge(QObject):
                 return          # gele : l'image affichee reste celle de la vignette de reprise
             self.frames_in += 1
             now = time.perf_counter()
-            if self.last_frame_t and now - self.last_frame_t > 0.15:
+            if self.last_frame_t and now - self.last_frame_t > GAP:
                 self.gaps.append((now, now - self.last_frame_t))   # lu par saccades.py
                 del self.gaps[:-20]
             self.last_frame_t = now
