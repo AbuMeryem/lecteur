@@ -93,4 +93,47 @@ def install(view, app, bridge):
     t.setInterval(250)
     t.timeout.connect(flush)
     t.start()
+    _watchdog(app)
     return t
+
+
+def _watchdog(app):
+    """Blocages du fil de l'interface (> 60 ms) avec sa pile Python, et durees du ramasse-miettes -> blocages.txt."""
+    import gc
+    import sys
+    import threading
+    import traceback
+    from PySide6.QtCore import QTimer
+    fb = open(os.path.join(DIR, "blocages.txt"), "w", encoding="utf-8", buffering=1)
+    main_id = threading.main_thread().ident
+    beat = [time.perf_counter()]
+    gc_t = [0.0]
+
+    def tick():
+        beat[0] = time.perf_counter()
+    hb = QTimer(app)
+    hb.setInterval(10)
+    hb.timeout.connect(tick)
+    hb.start()
+    app._perf_hb = hb
+
+    def on_gc(phase, info):
+        if phase == "start":
+            gc_t[0] = time.perf_counter()
+        else:
+            d = (time.perf_counter() - gc_t[0]) * 1000
+            if d > 5:
+                fb.write(f"{ns()} GC gen{info.get('generation')} {d:.1f}ms collectes={info.get('collected')}\n")
+    gc.callbacks.append(on_gc)
+
+    def watch():
+        seen = 0.0
+        while True:
+            time.sleep(0.02)
+            late = time.perf_counter() - beat[0]
+            if late > 0.06 and beat[0] != seen:
+                seen = beat[0]
+                fr = sys._current_frames().get(main_id)
+                pile = "".join(traceback.format_stack(fr, limit=12)).replace("\n", " | ") if fr else "?"
+                fb.write(f"{ns()} BLOCAGE>{late * 1000:.0f}ms {pile}\n")
+    threading.Thread(target=watch, daemon=True).start()

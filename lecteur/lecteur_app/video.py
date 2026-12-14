@@ -69,6 +69,7 @@ class VideoBridge(QObject):
         self.frames_sink = 0        # images vues par le thread GUI (videoFrameChanged)
         self.errors = []
         self.last_frame_t = 0.0
+        self.gaps = []              # (instant, duree) des trous entre deux images livrees
         # references vivantes, sinon le ramasse-miettes detruit les callbacks C
         self.c_lock = LockCb(self._lock)
         self.c_unlock = UnlockCb(self._unlock)
@@ -255,7 +256,11 @@ class VideoBridge(QObject):
             if self.closing or self.sink is None or self.frozen:
                 return          # gele : l'image affichee reste celle de la vignette de reprise
             self.frames_in += 1
-            self.last_frame_t = time.perf_counter()
+            now = time.perf_counter()
+            if self.last_frame_t and now - self.last_frame_t > 0.15:
+                self.gaps.append((now, now - self.last_frame_t))   # lu par saccades.py
+                del self.gaps[:-20]
+            self.last_frame_t = now
             self.sink.setVideoFrame(frame)
         except Exception as e:
             self.errors.append("display:" + repr(e))

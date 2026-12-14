@@ -320,6 +320,11 @@ def main(argv=None):
         ctx["player"].shutdown()
     app.aboutToQuit.connect(on_quit)
     watch_hangs(app, view)
+    try:
+        from . import saccades
+        saccades.install(app, view, ctx["player"])
+    except Exception as e:
+        print("saccades :", repr(e), flush=True)
     app.applicationStateChanged.connect(lambda s: ctx["prefs"].refresh())
 
     def open_files(lst):

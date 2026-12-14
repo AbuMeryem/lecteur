@@ -233,6 +233,7 @@ class Player(QObject):
 
     @Slot(str)
     def open(self, path):
+        self._hush(4.0)
         self.bridge.frozen = False
         if path.startswith("file:"):
             path = QUrl(path).toLocalFile()
@@ -352,7 +353,12 @@ class Player(QObject):
         t = self.mp.get_time()
         print(time.strftime("%Y-%m-%d %H:%M:%S"), "image figee depuis %.1f s a %d ms : relance du decodage" % (now - self.bridge.last_frame_t, t), flush=True)
         if t > 0:
+            self._hush()
             self.mp.set_time(t)
+
+    def _hush(self, s=2.0):
+        """Saut, pause, ouverture : le mouchard des figements (saccades.py) se tait quelques secondes."""
+        self._quiet_until = time.perf_counter() + s
 
     def _poll(self):
         if not self._path or self._state == "error":
@@ -439,6 +445,7 @@ class Player(QObject):
 
     def _on_end(self):
         if self._loop:
+            self._hush(4.0)
             self.media = self._make_media(self._path)
             self.mp.set_media(self.media)
             self.mp.play()
@@ -784,6 +791,7 @@ class Player(QObject):
     # ------------------------------------------------------------------ commandes
     @Slot()
     def togglePause(self):
+        self._hush()
         if self._state == "ended":
             self.restart()
         elif self._state == "playing":
@@ -838,6 +846,7 @@ class Player(QObject):
         if not self._path or self._len <= 0:
             return
         ms = int(max(0, min(self._len - 250, ms)))
+        self._hush()
         if self._state == "ended":
             self.media = self._make_media(self._path, ms)
             self.mp.set_media(self.media)
