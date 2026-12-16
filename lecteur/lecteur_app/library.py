@@ -35,8 +35,12 @@ def _load_json(path, default):
         return default
 
 
+CREDITS_MS = 300_000            # arrete au generique : 90 % passes et moins de 5 min restantes (ref. Jellyfin 90 %)
+
+
 def is_finished(pos, dur):
-    return bool(dur) and (pos >= dur - END_MARGIN_MS or pos >= dur * 0.97)
+    return bool(dur) and (pos >= dur - END_MARGIN_MS or pos >= dur * 0.97
+                          or (pos >= dur * 0.90 and dur - pos <= CREDITS_MS))
 
 
 class Settings(QObject):
@@ -69,6 +73,9 @@ class Library(QObject):
         self.items = _load_json(self.path, [])
         if not isinstance(self.items, list):
             self.items = []
+        for it in self.items:                 # entrees arretees au generique avant la regle des 90 %
+            if not it.get("finished") and is_finished(it.get("position", 0), it.get("duration", 0)):
+                it["finished"], it["position"] = True, 0
 
     def _find(self, path):
         key = os.path.normcase(os.path.abspath(path))
