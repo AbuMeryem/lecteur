@@ -99,7 +99,6 @@ Item {
                 border.color: "#47F7F5F3"
                 opacity: t.glow
                 scale: 0.82 + 0.18 * t.glow
-                Rectangle { x: 14; y: 1; width: parent.width - 28; height: 1; color: "#8CFFFFFF" }
                 Icon { name: "play"; width: 20; height: 20; anchors.centerIn: parent; anchors.horizontalCenterOffset: 2 }
             }
             // lisere : discret au repos, plus net au survol
