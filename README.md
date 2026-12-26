@@ -16,6 +16,7 @@ Pour en faire le lecteur par défaut, voir [plus bas](#lecteur-par-défaut).
 
 - Choisit seul la version originale et les sous-titres français complets. Si le film n'a pas de version originale, il n'affiche que les sous-titres forcés.
 - Sous-titres en Inter semi-gras, avec un halo noir. La taille et la position reprennent celles de Netflix.
+- Les sous-titres montent en haut de l'image quand un générique, un lieu ou des sous-titres incrustés occupent le bas, et y restent pendant tout le générique, comme le font les sous-titreurs professionnels.
 - Image fidèle : la bonne matrice de couleur pour chaque film, du HDR affiché sans bandes, de la 4K réduite proprement à la taille de l'écran.
 - 24 images/s régulières en 4K HDR, calculées par la carte graphique dédiée quand il y en a une.
 - Volume jusqu'à 200 %, comme VLC.
@@ -31,7 +32,7 @@ Il faut Windows 10 ou 11, [VLC 3](https://www.videolan.org/vlc/) en 64 bits (seu
 ```
 cd lecteur
 python -m venv .venv
-.venv\Scripts\pip install PySide6==6.12.1 python-vlc pycaw comtypes pyinstaller
+.venv\Scripts\pip install PySide6==6.12.1 python-vlc pycaw comtypes imageio-ffmpeg numpy psutil pyinstaller
 .venv\Scripts\python lecteur.py "C:\chemin\vers\film.mkv"
 ```
 
@@ -61,6 +62,7 @@ Windows ne laisse pas un programme se déclarer lui-même lecteur par défaut. L
 | `LECTEUR_GPU=integre` | rendu sur la carte graphique intégrée (moins de consommation sur batterie) |
 | `LECTEUR_DECODAGE=materiel` | décodage par la carte graphique (moins de processeur, cadence un peu moins régulière) |
 | `LECTEUR_RV32=1` | ancienne chaîne d'image de VLC |
+| `LECTEUR_INCRUSTES=0` | ne cherche pas le texte incrusté dans l'image (sous-titres toujours en bas, sauf consigne du fichier) |
 
 ## Licences
 

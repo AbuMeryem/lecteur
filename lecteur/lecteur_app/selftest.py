@@ -1,7 +1,10 @@
 """Scenarios de test sans ecran : pilotent la vraie appli (souris, clavier simules), capturent les etats
 et mesurent images recues / affichees + CPU. Lance par : Lecteur --selftest DOSSIER --scenario NOM."""
+import atexit
 import json
 import os
+import shutil
+import tempfile
 import time
 
 import psutil
@@ -31,7 +34,27 @@ class Runner(QObject):
         self.t0 = time.perf_counter()
         self.proc = psutil.Process()
         self.proc.cpu_percent(None)
+        self.temp_dirs = []             # dossiers d'essai fabriques : effaces a la fin, meme en cas d'echec
+        atexit.register(self._nettoyer)
         getattr(self, "sc_" + args.scenario.replace("-", "_"))()
+
+    def _nettoyer(self):
+        if not self.temp_dirs:
+            return
+        try:                            # Windows refuse d'effacer un fichier ouvert : on lache d'abord la video
+            self.player.mp.stop()
+            self.player.thumbs.cancel()
+            self.player.incrust.cancel()
+        except Exception:
+            pass
+        while self.temp_dirs:
+            d = self.temp_dirs.pop()
+            for _ in range(20):
+                shutil.rmtree(d, ignore_errors=True)
+                if not os.path.exists(d):
+                    break
+                time.sleep(0.1)
+            self.report.setdefault("nettoyage", []).append({"dossier": d, "efface": not os.path.exists(d)})
 
     # ---------- outils ----------
     def log(self, msg):
@@ -182,6 +205,7 @@ class Runner(QObject):
                   until=lambda: self.player.state == "playing" and self.player.bridge.frames_in > 3, label=label)
 
     def finish(self):
+        self._nettoyer()
         self.report["erreurs_pont_video"] = list(self.player.bridge.errors) if hasattr(self.player, "bridge") else []
         self.report["duree_s"] = round(time.perf_counter() - self.t0, 1)
         with open(os.path.join(self.out, f"rapport-{self.args.scenario}.json"), "w", encoding="utf-8") as f:
@@ -523,3 +547,359 @@ class Runner(QObject):
     def sc_vide(self):
         self.step(wait=1000)
         self.step(lambda: self.capture("25-sans-vlc"))
+
+    # ---------- sous-titres et texte incruste dans l'image ----------
+    def verifie(self, nom, ok, detail=""):
+        self.report.setdefault("verifications", []).append({"nom": nom, "ok": bool(ok), "detail": str(detail)})
+        self.log(("OK    " if ok else "ECHEC ") + nom + (f" ({detail})" if detail else ""))
+        if not ok:
+            self.report["errors"].append("echec: " + nom)
+
+    def _logique_incrustes(self):
+        """Regles pures : consignes de position du fichier, sequences de cartons, logo permanent, bandes noires."""
+        from . import incrustes, subtitles
+        v = self.verifie
+        ass = ("[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, "
+               "Alignment, MarginV\nStyle: Default,Arial,20,&Hffffff,2,10\nStyle: Haut,Arial,20,&Hffffff,8,10\n\n"
+               "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+               "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Sans consigne\n"
+               "Dialogue: 0,0:00:03.00,0:00:04.00,Haut,,0,0,0,,Style du haut\n"
+               "Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,{\\an2}Bas impose\n"
+               "Dialogue: 0,0:00:07.00,0:00:08.00,Haut,,0,0,0,,{\\an2}Balise avant le style\n")
+        pos = [c[3] for c in subtitles.parse_ass(ass)]
+        v("ASS : alignement du style et balises", pos == [None, "top", "bottom", "bottom"], pos)
+        ssa = ("[Script Info]\nScriptType: v4.00\n\n[V4 Styles]\nFormat: Name, Fontname, Fontsize, Alignment\n"
+               "Style: Titre,Arial,20,6\nStyle: Default,Arial,20,2\n\n[Events]\n"
+               "Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+               "Dialogue: Marked=0,0:00:01.00,0:00:02.00,Titre,,0,0,0,,Vieux SSA haut\n"
+               "Dialogue: Marked=0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\a6}Balise SSA haut\n")
+        pos = [c[3] for c in subtitles.parse_ass(ssa)]
+        v("SSA ancien : alignements 5 a 7 et balise \\a", pos == ["top", "top"], pos)
+        vtt = ("WEBVTT\n\n00:01.000 --> 00:02.000 line:0\nHaut\n\n00:03.000 --> 00:04.000 line:-1\nBas impose\n\n"
+               "00:05.000 --> 00:06.000 position:50% line:10%\nHaut en pourcentage\n\n"
+               "00:07.000 --> 00:08.000 line:90%,end\nBas en pourcentage\n\n00:09.000 --> 00:10.000\nSans consigne\n\n"
+               "00:11.000 --> 00:12.000 line:14\nQuatorzieme ligne depuis le haut\n")
+        pos = [c[3] for c in subtitles.parse_vtt(vtt)]
+        v("WebVTT : reglage line:", pos == ["top", "bottom", "top", "bottom", None, "bottom"], pos)
+        txt, top, s, e = subtitles.Cues(subtitles.parse_ass(ass)).at(3500)
+        v("Cues.at : texte, position, debut et fin de la replique", (txt, top, s, e) == ("Style du haut", "top", 3000, 4000),
+          (txt, top, s, e))
+        carton = [0.2, 0.78, 0.5, 0.88]
+        logo = [0.8, 0.86, 0.92, 0.9]
+        textes = [[6000, 9000] + carton, [12500, 15500] + carton, [0, 75000] + logo]
+        v("replique pendant un carton : zone transmise", incrustes.zones_for(textes, 6500, 8500) == [carton],
+          incrustes.zones_for(textes, 6500, 8500))
+        v("replique entre deux cartons proches : reste en haut", incrustes.zones_for(textes, 10000, 12000) == [carton])
+        v("replique loin du generique : aucune zone", incrustes.zones_for(textes, 30000, 32000) == [])
+        v("logo permanent (plus d'une minute) ignore", incrustes.zones_for(textes, 2000, 4000) == [])
+        morceaux = [[0, 20000] + logo, [21000, 45000] + logo, [46500, 75000] + logo]     # vu par intermittence
+        v("logo permanent vu en morceaux : ignore", incrustes.zones_for(morceaux, 30000, 32000) == [],
+          incrustes.zones_for(morceaux, 30000, 32000))
+        # logo clair sur fond qui s'eclaircit par cycles : vu 3,75 s puis perdu 2,5 s, pendant toute la video
+        clignote = [[t, t + 3750] + logo for t in range(1500, 72000, 6250)] + [[6000, 9000] + carton]
+        v("logo permanent vu par intermittence : ignore, et il ne prolonge pas le generique",
+          incrustes.zones_for(clignote, 30000, 32000) == [] and incrustes.zones_for(clignote, 6500, 8500) == [carton],
+          (incrustes.zones_for(clignote, 30000, 32000), incrustes.zones_for(clignote, 6500, 8500)))
+        noms = [[250000 + i * 5000, 253000 + i * 5000, 0.2, 0.8, 0.3 + 0.03 * (i % 5), 0.84] for i in range(20)]
+        v("generique de 100 s : aucun carton pris pour un logo",
+          len(incrustes.without_permanent(noms)) == len(noms), len(incrustes.without_permanent(noms)))
+        # film 2,39:1 dans une fenetre 16:9 : bas du sous-titre dans la bande noire (y > 1 en fraction d'image)
+        boite = (0.1, 0.868, 0.9, 1.04)
+        v("bande noire : texte incruste au-dessus du sous-titre, on ne bouge pas",
+          not incrustes.touche([[0.2, 0.80, 0.5, 0.86]], *boite))
+        v("bande noire : texte incruste sous le haut du sous-titre, on monte", incrustes.touche([[0.2, 0.90, 0.5, 0.96]], *boite))
+
+    def _video_essai(self, dossier, nom, w, h, duree, cartons, srt):
+        """Video fabriquee par ffmpeg : fond en mouvement + texte incruste (drawtext, fondu), et ses sous-titres."""
+        from . import jobs, paths
+        font = os.path.join(paths.FONTS, "InstrumentSans-VF.ttf").replace("\\", "/").replace(":", "\\:")
+        vf = []
+        for (a, b, x, y, size, text) in cartons:
+            alpha = f"if(lt(t,{a}+0.4),(t-{a})/0.4,if(gt(t,{b}-0.4),({b}-t)/0.4,1))"
+            vf.append(f"drawtext=fontfile='{font}':text='{text}':fontsize={size}:fontcolor=white:x={x}*w:y={y}*h:"
+                      f"alpha='{alpha}':enable='between(t,{a},{b})'")
+        out = os.path.join(dossier, nom + ".mp4")
+        code, err = jobs.run(["-y", "-f", "lavfi", "-i", f"gradients=s={w}x{h}:r=25:speed=0.04:seed=7:nb_colors=2:c0=0x0fc7b0:c1=0xf2a9e8:d={duree}",
+                              "-vf", ",".join(vf), "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-pix_fmt",
+                              "yuv420p", out], timeout=300)
+        with open(os.path.join(dossier, nom + ".fr.srt"), "w", encoding="utf-8") as f:
+            for i, (a, b, t) in enumerate(srt, 1):
+                ts = lambda s: f"00:{int(s) // 60:02d}:{int(s) % 60:02d},{int(round(s * 1000)) % 1000:03d}"
+                f.write(f"{i}\n{ts(a)} --> {ts(b)}\n{t}\n\n")
+        if code != 0:
+            self.report["errors"].append("video d'essai: " + err[-300:])
+        return out
+
+    def _etat_st(self):
+        """Etat affiche : texte, consigne du fichier, zones, et position reelle du texte dans la vue (haut/bas)."""
+        it = self.item("subText")
+        pv = self.item("playerView")
+        y = it.property("y") if it is not None else -1
+        hpv = pv.property("height") if pv is not None else 1
+        return {"texte": self.player.subtitleText, "fichier_haut": self.player.subtitleTop,
+                "zones": self.player.subtitleZones, "y": round(y, 1), "en_haut": y < hpv / 2}
+
+    def _attend_replique(self, debut_s, fin_s):
+        p = self.player
+        mid = int((debut_s + fin_s) / 2 * 1000)
+        self.step(lambda: p.pause(), wait=200)
+        self.step(lambda: p.seek(mid), wait=200, until=lambda: p.subtitleText != "" and abs(p.time - mid) < 400,
+                  timeout=8000, label=f"saut a {mid} ms")
+
+    def sc_incrust_reel(self):
+        """Fichier --media : attend l'analyse, puis capture l'appli aux instants LECTEUR_CAPTURES (ms, separes par
+        des virgules) avec l'etat des sous-titres (en haut ou en bas, zones)."""
+        p = self.player
+        instants = [int(v) for v in os.environ.get("LECTEUR_CAPTURES", "275000").split(",")]
+        self.open(self.args.media[0], "ouvre fichier")
+        # premiere replique en lecture normale depuis le debut : decidee avec ce que l'analyse, lancee a
+        # l'ouverture, a deja vu
+        self.step(None, wait=0, until=lambda: p.subtitleText != "", timeout=20000, label="premiere replique")
+        self.step(lambda: self.log(f"premiere replique a {p.time} ms : {self._etat_st()}"))
+        self.step(lambda: self.report.__setitem__("premiere_replique", {"ms": p.time, **self._etat_st()}))
+        self.step(lambda: self.capture("reel-premiere"))
+        self.step(None, wait=300, until=lambda: p._cues is not None, timeout=240000, label="sous-titres prets")
+        self.step(None, wait=300, until=lambda: p.incrust.covered(0, max(instants) + 10000), timeout=600000,
+                  label="analyse prete")
+        for ms in instants:
+            self.step(lambda: p.pause(), wait=300)
+            self.step(lambda ms=ms: p.seek(ms), wait=3500, label=f"saut {ms} ms")
+            self.step(lambda ms=ms: self.log(f"etat {ms}: {self._etat_st()}"))
+            self.step(lambda ms=ms: self.report.setdefault("etats", {}).__setitem__(str(ms), self._etat_st()))
+            self.step(lambda ms=ms: self.capture(f"reel-{ms}"))
+
+    def sc_st_demarrage(self):
+        """Qui dessine les sous-titres au demarrage (cache vide) : fichier --media ouvert, lu LECTEUR_DUREE_S secondes
+        (120 par defaut) depuis le debut, ou depuis LECTEUR_SAUT_MS (saut 3 s apres l'ouverture). Releve toutes les
+        50 ms : piste incrustee par VLC, texte de l'appli. Puis, pour chaque replique vue : dessinee par l'appli, par
+        VLC, ou manquee ; delai entre l'ouverture et les premieres repliques pretes."""
+        p = self.player
+        duree = float(os.environ.get("LECTEUR_DUREE_S", "120"))
+        saut = int(os.environ.get("LECTEUR_SAUT_MS", "0"))
+        # LECTEUR_ST_ORDINAL : piste texte a choisir d'office (fichier d'essai sans langue). LECTEUR_ST_PANNE=1 :
+        # l'extraction ne rend jamais rien (ffmpeg en echec, disque bloque) : VLC doit dessiner apres GAP_S.
+        force = os.environ.get("LECTEUR_ST_ORDINAL")
+        # LECTEUR_ST_PANNE=2 : le fichier entier n'arrive jamais (gros fichier, disque lent) : les fenetres doivent
+        # s'enchainer seules ; les repliques attendues viennent alors de LECTEUR_ST_REF.
+        panne = os.environ.get("LECTEUR_ST_PANNE") == "1"
+        lente = os.environ.get("LECTEUR_ST_PANNE") == "2"
+        from . import subtitles as _st
+        if panne:
+            _st.extract_text_tracks = lambda *a, **k: None
+        if lente:
+            vrai = _st.jobs.run          # 1800 = delai de l'extraction du fichier entier (subtitles)
+            _st.jobs.run = lambda a, timeout=None: (time.sleep(3600), (-1, "essai"))[1] if timeout == 1800 \
+                else vrai(a, timeout)
+        rel = []
+        t_open = {}
+
+        def sample():
+            if "t" not in t_open:
+                return
+            if force is not None and "choisie" not in t_open:
+                tid = next((t for t, v in p._spu_info.items() if v["text"] and v["ordinal"] == int(force)), None)
+                if tid is not None:
+                    t_open["choisie"] = True
+                    p.selectSubtitle(f"vlc:{tid}")
+            rel.append((round(time.perf_counter() - t_open["t"], 3), p.time, p.mp.video_get_spu(), p._sub_key,
+                        bool(p.subtitleText), p._cues is not None))
+        timer = QTimer(self)
+        timer.setInterval(50)
+        timer.timeout.connect(sample)
+
+        def ouvre():
+            t_open["t"] = time.perf_counter()
+            timer.start()
+            self.call("openFile", self.args.media[0])
+        self.step(ouvre, wait=0, until=lambda: p.state == "playing" and p.bridge.frames_in > 3, label="ouvre")
+        if saut:
+            self.step(None, wait=3000)
+            self.step(lambda: p.seek(saut), wait=0, label=f"saut a {saut} ms")
+        premiere = {}
+
+        def guette():
+            if p.subtitleText and "ok" not in premiere:
+                premiere["ok"] = True
+                self.capture("st-premiere-replique")
+                self.sous_titres_etat("st-premiere")
+            return p.time >= saut + duree * 1000
+        self.step(None, wait=0, until=guette, timeout=int(duree * 1000) + 60000, label=f"lecture {duree:.0f} s")
+        self.step(timer.stop)
+        if panne:
+            def bilan_panne():
+                choix = next((r[0] for r in rel if r[3].startswith("vlc:")), None)
+                vlc = next((r[0] for r in rel if r[2] >= 0), None)
+                b = {"piste_choisie_s": choix, "vlc_dessine_a_s": vlc,
+                     "releves_texte_appli": sum(1 for r in rel if r[4]), "releves": len(rel)}
+                self.report["bilan_st"] = b
+                self.log("bilan panne " + json.dumps(b, ensure_ascii=False))
+                self.verifie("filet : VLC dessine quand notre texte ne vient pas",
+                             vlc is not None and choix is not None and 2.5 <= vlc - choix <= 6, f"{b}")
+            self.step(bilan_panne)
+            return
+        if not lente:
+            self.step(None, wait=200, until=lambda: bool(p._extracted_files), timeout=600000,
+                      label="extraction complete")
+
+        def bilan():
+            from . import subtitles
+            key = rel[-1][3] if rel else ""
+            v = p._spu_info.get(int(key[4:])) if key.startswith("vlc:") else None
+            f = os.environ.get("LECTEUR_ST_REF") or (p._extracted_files.get(v["ordinal"]) if v else None)
+            cues = subtitles.load(f) if f else []
+            lo, hi = saut, saut + duree * 1000
+            rows = []
+            for s, e, txt, _ in cues:
+                if e <= lo or s >= hi:
+                    continue
+                pts = [r for r in rel if s <= r[1] < e]
+                vlc = any(r[2] >= 0 for r in pts)
+                app = [r for r in pts if r[4]]
+                # clignotement : la replique s'est affichee puis a disparu avant sa fin (changement de fenetre)
+                blink = bool(app) and any(not r[4] for r in pts[pts.index(app[0]):])
+                rows.append({"debut_ms": s, "fin_ms": e, "vlc": vlc, "appli": bool(app), "clignote": blink,
+                             "retard_ms": (app[0][1] - max(s, lo)) if app else None, "texte": txt[:40]})
+            pret = next((r[0] for r in rel if r[5]), None)
+            b = {"repliques": len(rows), "dessinees_par_vlc": sum(1 for r in rows if r["vlc"]),
+                 "dessinees_par_appli": sum(1 for r in rows if r["appli"]),
+                 "manquees": sum(1 for r in rows if not r["appli"] and not r["vlc"]),
+                 "clignotent": sum(1 for r in rows if r["clignote"]),
+                 "retard_max_ms": max((r["retard_ms"] for r in rows if r["retard_ms"] is not None), default=None),
+                 "texte_appli_pret_s_apres_ouverture": pret,
+                 "piste_vlc_active_releves": sum(1 for r in rel if r[2] >= 0), "releves": len(rel)}
+            self.report["bilan_st"] = b
+            self.report["repliques_st"] = rows
+            self.log("bilan " + json.dumps(b, ensure_ascii=False))
+            for r in rows:
+                if r["vlc"] or not r["appli"]:
+                    self.log(f"  replique {r['debut_ms']} ms : vlc={r['vlc']} appli={r['appli']}")
+        self.step(bilan)
+
+    def sc_fluidite(self):
+        """Fluidite pendant l'analyse : fichier --media lu 60 s a LECTEUR_SAUT_MS, mouchard des saccades branche
+        (comme dans l'appli), images recues / vues / jetees et processeur. LECTEUR_INCRUSTES=0 : sans analyse."""
+        from PySide6.QtCore import Signal
+        from . import saccades
+        p = self.player
+        notes = self.report.setdefault("saccades", [])
+
+        def note(*a, **k):
+            line = " ".join(str(x) for x in a)
+            notes.append(line)
+            print(line, flush=True)
+        saccades.print = note                     # le mouchard ecrit d'habitude dans le journal de l'appli
+
+        class Vue(QObject):
+            frameSwapped = Signal()
+        vue = Vue()
+        h = self.host
+        h.timer.timeout.disconnect()
+
+        def render():
+            was = h.dirty
+            h.render()
+            if was:
+                vue.frameSwapped.emit()
+        h.timer.timeout.connect(render)
+        saccades.install(self.app, vue, p)
+        self._vue = vue
+        self.open(self.args.media[0], "ouvre fichier")
+        self.step(lambda: p.seek(int(os.environ.get("LECTEUR_SAUT_MS", "600000"))), wait=4000, label="saut")
+        av = {}
+        self.step(lambda: av.update(a=sum(r[1] - r[0] for r in p.incrust._seen)), wait=0)
+        self.measure("lecture", 60)
+        self.step(lambda: self.report.__setitem__("analyse_pendant_mesure_s", round(
+            (sum(r[1] - r[0] for r in p.incrust._seen) - av["a"]) / 1000)))
+        self.step(lambda: self.log(f"saccades {len(notes)} ; video analysee pendant la mesure "
+                                   f"{self.report['analyse_pendant_mesure_s']} s ; passages {p.incrust.ffmpeg_runs}"))
+
+    def sc_incrustations(self):
+        """Sous-titres montes en haut quand du texte est incruste dans l'image la ou ils se poseraient (generique).
+        Regles pures, puis la vraie appli sur deux videos fabriquees a la volee (16:9 et 2,39:1), effacees a la fin."""
+        p = self.player
+        dossier = tempfile.mkdtemp(prefix="lecteur-essai-incrustes-")
+        self.temp_dirs.append(dossier)
+        self.step(self._logique_incrustes, label="regles pures")
+        vids = {}
+        cartons = [(6, 9, 0.2, 0.78, 30, "réalisation"), (6, 9, 0.2, 0.83, 38, "JEAN DUPONT"),
+                   (12.5, 15.5, 0.2, 0.78, 30, "musique originale"), (12.5, 15.5, 0.2, 0.83, 38, "CLAIRE MARTIN"),
+                   (0, 75, 0.79, 0.865, 26, "CANAL ESSAI")]
+        srt = [(2, 4, "Avant le générique"), (6.5, 8.5, "Pendant le premier carton"),
+               (10, 12, "Entre les deux cartons"), (13, 15, "Pendant le second carton"),
+               (30, 32, "Bien après le générique"), (40, 42, "{\\an8}Consigne du fichier : en haut")]
+        cartons_b = [(4, 8, 0.25, 0.785, 34, "Paris, mai 1968"), (24, 28, 0.25, 0.89, 34, "Lyon, juin 1970")]
+        srt_b = [(5, 7, "Bande noire, carton au-dessus"), (25, 27, "Carton tout en bas de l'image")]
+
+        def fabrique():
+            vids["a"] = self._video_essai(dossier, "essai-generique", 1280, 720, 75, cartons, srt)
+            vids["b"] = self._video_essai(dossier, "essai-scope", 1280, 536, 45, cartons_b, srt_b)
+            self.log(f"videos d'essai : {os.listdir(dossier)}")
+        self.step(fabrique, label="fabrique les videos d'essai")
+        self.step(lambda: self.call("openFile", vids["a"]), wait=0,
+                  until=lambda: p.state == "playing" and p.bridge.frames_in > 3, label="ouvre la video 16:9")
+        self.step(lambda: p.selectSubtitle("ext:0"), wait=100, label="sous-titres du fichier voisin")
+        self.step(None, wait=200, until=lambda: p.incrust.covered(0, 74000), timeout=60000, label="analyse complete")
+        self.step(lambda: self.verifie("analyse : intervalles trouves",
+                                       len(p.incrust.intervals()) >= 2, p.incrust.intervals()))
+        attendu = [False, True, True, True, False, True]
+        noms = ["avant", "carton1", "entre", "carton2", "apres", "consigne"]
+        for (a, b, _), haut, nom in zip(srt, attendu, noms):
+            self._attend_replique(a, b)
+            self.step(lambda nom=nom, haut=haut: self.verifie(f"16:9 replique {nom} {'en haut' if haut else 'en bas'}",
+                                                               self._etat_st()["en_haut"] == haut, self._etat_st()))
+            if nom in ("avant", "carton1"):
+                self.step(lambda nom=nom: self.capture(f"incrust-{nom}"))
+        # saut en arriere depuis une replique du generique : la replique d'avant redescend
+        self._attend_replique(13, 15)
+        self._attend_replique(2, 4)
+        self.step(lambda: self.verifie("saut en arriere : replique hors generique en bas",
+                                       not self._etat_st()["en_haut"], self._etat_st()))
+        # lecture continue a travers la 2e replique : aucune variation de position pendant qu'elle est affichee
+        ys = []
+        self.step(lambda: p.seek(5800), wait=300, label="lecture de 5,8 s a 8,6 s")
+        self.step(lambda: p.play(), wait=0)
+
+        def echantillon():
+            if p.time < 8600:
+                e = self._etat_st()
+                if e["texte"]:
+                    ys.append(e["y"])
+                return False
+            return True
+        self.step(None, wait=0, until=echantillon, timeout=10000)
+        self.step(lambda: self.verifie("aucun saut pendant la replique", len(ys) > 10 and len(set(ys)) == 1,
+                                       f"{len(ys)} releves, positions {sorted(set(ys))}"))
+        cache = {}
+        self.step(lambda: cache.update(n=p.incrust.ffmpeg_runs), wait=0)
+        # fichier 2,39:1 : sous-titre dans la bande noire
+        self.step(lambda: self.call("openFile", vids["b"]), wait=0,
+                  until=lambda: p.state == "playing" and p.bridge.frames_in > 3, label="ouvre la video 2,39:1")
+        self.step(lambda: p.selectSubtitle("ext:0"), wait=100)
+        self.step(None, wait=200, until=lambda: p.incrust.covered(0, 44000), timeout=60000, label="analyse complete")
+        for (a, b, _), haut, nom in zip(srt_b, [False, True], ["bande-noire", "tout-en-bas"]):
+            self._attend_replique(a, b)
+            self.step(lambda nom=nom, haut=haut: self.verifie(f"2,39:1 replique {nom} {'en haut' if haut else 'en bas'}"
+                                                               " (carton repere)", self._etat_st()["zones"] and
+                                                               self._etat_st()["en_haut"] == haut, self._etat_st()))
+            self.step(lambda nom=nom: self.capture(f"incrust-scope-{nom}"))
+        # second visionnage : resultat relu du cache, aucun ffmpeg
+        self.step(lambda: self.call("openFile", vids["a"]), wait=0,
+                  until=lambda: p.state == "playing" and p.bridge.frames_in > 3, label="rouvre la video 16:9")
+        self.step(None, wait=1500, until=lambda: p.incrust.covered(0, 74000), timeout=10000, label="cache relu")
+        self.step(lambda: self.verifie("second visionnage : rien n'est analyse", p.incrust.ffmpeg_runs == 0,
+                                       f"passages ffmpeg {p.incrust.ffmpeg_runs}"))
+        # changement de fichier pendant une analyse : ffmpeg arrete
+        procs = {}
+
+        def efface_cache_et_ouvre():
+            from . import paths
+            f = os.path.join(paths.media_cache(vids["a"]), "incrustes-v1.json")
+            if os.path.isfile(f):
+                os.remove(f)
+            self.call("openFile", vids["a"])
+        self.step(efface_cache_et_ouvre, wait=0, until=lambda: p.incrust.proc_alive(), timeout=10000,
+                  label="analyse en cours sur la video 16:9 (cache efface)")
+        self.step(lambda: procs.update(p=p.incrust._proc) or self.call("openFile", vids["b"]), wait=600,
+                  label="changement de fichier")
+        self.step(lambda: self.verifie("changement de fichier : ffmpeg arrete",
+                                       procs["p"] is not None and procs["p"].poll() is not None))

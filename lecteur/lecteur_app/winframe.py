@@ -10,7 +10,7 @@ import os
 import sys
 from ctypes import wintypes
 
-from PySide6.QtCore import QObject, Property, QRect, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QMetaObject, QObject, Property, QRect, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QWindow
 from PySide6.QtQuick import QQuickView
 
@@ -84,6 +84,9 @@ if os.name == "nt":
                                     ctypes.c_int, wintypes.UINT]
     user32.MonitorFromWindow.restype = wintypes.HANDLE
     user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.MonitorFromRect.restype = wintypes.HANDLE
+    user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
     user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
     user32.IsZoomed.argtypes = [wintypes.HWND]
     user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
@@ -230,7 +233,11 @@ class FramelessView(QQuickView):
                 if msg.wParam and user32.IsZoomed(msg.hWnd) and not self.fullscreen:
                     # agrandie : Windows deborde du cadre ; on cale la zone cliente sur la zone de travail
                     p = NCCALCSIZE_PARAMS.from_address(msg.lParam)
-                    mon = user32.MonitorFromWindow(msg.hWnd, 2)
+                    # ecran de la position PROPOSEE, pas de la position actuelle : une fenetre reduite est encore
+                    # en (-32000, -32000) a cet instant, et l'ecran « le plus proche » est alors celui de gauche.
+                    # La zone cliente partait sur cet autre ecran : fenetre au premier plan mais invisible (25/12).
+                    # Meme parade que Chromium (HWNDMessageHandler::OnNCCalcSize, MonitorFromRect).
+                    mon = user32.MonitorFromRect(ctypes.byref(p.rgrc[0]), 2)
                     mi = MONITORINFO()
                     mi.cbSize = ctypes.sizeof(MONITORINFO)
                     if user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
@@ -411,15 +418,27 @@ class WindowControl(QObject):
             return
         self.view.showNormal() if self._max else self.view.showMaximized()
 
+    # Reduire et fermer font attendre le fil de dessin par le fil de l'interface. Appeles ici, depuis un bouton
+    # de l'appli, ils l'attendraient en tenant le verrou de Python : on les remet a la boucle d'evenements, qui
+    # les execute sans Python (25/12 : fermeture bloquee pour toujours, appli restee en memoire sans fenetre).
     @Slot()
     def minimize(self):
-        if self.view is not None:
-            self.view.showMinimized()
+        if self.view is None:
+            return
+        if os.name == "nt":
+            # meme message que le bouton « reduire » d'une barre de titre Windows : la fenetre agrandie revient
+            # agrandie quand on la rouvre (showMinimized de Qt la faisait revenir en petit)
+            try:
+                user32.PostMessageW(int(self.view.winId()), 0x0112, 0xF020, 0)      # WM_SYSCOMMAND, SC_MINIMIZE
+                return
+            except Exception as e:
+                self.view.errors.append("reduire:" + repr(e))
+        QMetaObject.invokeMethod(self.view, "showMinimized", Qt.ConnectionType.QueuedConnection)
 
     @Slot()
     def close(self):
         if self.view is not None:
-            self.view.close()
+            QMetaObject.invokeMethod(self.view, "close", Qt.ConnectionType.QueuedConnection)
         else:
             from PySide6.QtCore import QCoreApplication
             QCoreApplication.quit()

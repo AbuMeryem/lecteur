@@ -45,16 +45,16 @@ def _delta(samples, t_start, player):
 
 
 def install(app, view, player):
-    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtCore import QTimer
+    from . import frameclock
     bridge = player.bridge
     beat = [time.perf_counter()]
-    drawn = [time.perf_counter()]
     hb = QTimer(app)
     hb.setInterval(30)
     hb.timeout.connect(lambda: beat.__setitem__(0, time.perf_counter()))
     hb.start()
     app._saccades_hb = hb
-    view.frameSwapped.connect(lambda: drawn.__setitem__(0, time.perf_counter()), Qt.ConnectionType.DirectConnection)
+    drawn = frameclock.attach(view)          # heure de la derniere image, sans appel Python sur le fil de dessin
     main_id = threading.main_thread().ident
     cpu = ["?"]
 
@@ -115,12 +115,13 @@ def install(app, view, player):
             # rendu : images recues mais ecran pas mis a jour
             got = bridge.frames_in != frames_at
             frames_at = bridge.frames_in
-            stale = now - drawn[0]
+            vu = drawn.perf
+            stale = now - vu
             if stale > SEUIL and got and ok and late < SEUIL:
                 if rend_open is None:
-                    rend_open = drawn[0]
+                    rend_open = vu
             elif rend_open is not None and stale < SEUIL:
                 if ok:
-                    note("rendu", (drawn[0] - rend_open) * 1000)
+                    note("rendu", (vu - rend_open) * 1000)
                 rend_open = None
     threading.Thread(target=watch, daemon=True, name="saccades").start()

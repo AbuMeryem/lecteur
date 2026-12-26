@@ -177,13 +177,59 @@ def main():
             f"travail={rr(mi.wk)} style={st:#x} popup={bool(st & 0x80000000)} epais={bool(st & 0x40000)} "
             f"legende={bool(st & 0xC00000 == 0xC00000)} {vals}")
 
+    def etat(tag):
+        """Fenetre principale telle que Windows la voit, meme cachee (une fenetre cachee n'est pas « visible »)."""
+        class WP(ctypes.Structure):
+            _fields_ = [("length", w.UINT), ("flags", w.UINT), ("showCmd", w.UINT), ("a", w.POINT), ("b", w.POINT),
+                        ("rc", w.RECT)]
+        found = []
+
+        def cb(hh, _):
+            t = ctypes.create_unicode_buffer(80)       # ce bureau ne contient que l'appli lancee ici
+            u.GetWindowTextW(hh, t, 80)                # (le PID differe quand un lanceur Python s'intercale)
+            if t.value == "WatchTheHeck":
+                found.append(hh)
+            return True
+        u.EnumDesktopWindows(hdesk, EnumProc(cb), 0)
+        if not found:
+            say(f"etat {tag} : aucune fenetre")
+            return
+        hh = found[0]
+        r, wp = w.RECT(), WP()
+        wp.length = ctypes.sizeof(WP)
+        u.GetWindowRect(hh, ctypes.byref(r))
+        u.GetWindowPlacement(hh, ctypes.byref(wp))
+        say(f"etat {tag} visible={bool(u.IsWindowVisible(hh))} reduite={bool(u.IsIconic(hh))} "
+            f"agrandie={bool(u.IsZoomed(hh))} rect={(r.left, r.top, r.right, r.bottom)} showCmd={wp.showCmd} "
+            f"flags={wp.flags}")
+
+    def vivant(tag):
+        code = w.DWORD(0)
+        k.GetExitCodeProcess(w.HANDLE(pi.hProcess), ctypes.byref(code))
+        say(f"vivant {tag} : {'oui' if code.value == 259 else 'non, code %d' % code.value}")
+
     for st in steps:
         op = st[0]
+        # etapes qui n'ont pas besoin d'une fenetre visible (apres une fermeture, par exemple)
+        if op == "wait":
+            time.sleep(st[1])
+            continue
+        if op == "log":
+            say(st[1])
+            continue
+        if op == "etat":
+            etat(st[1])
+            continue
+        if op == "vivant":
+            vivant(st[1])
+            continue
         h = main_hwnd() or hwnd
         if h is None:
             say("plus de fenetre")
             break
-        if op == "wait":
+        if op == "sys":          # comme la barre des taches : WM_SYSCOMMAND (restaurer, reduire, fermer)
+            u.PostMessageW(h, 0x0112, {"restore": 0xF120, "min": 0xF020, "close": 0xF060}[st[1]], 0)
+        elif op == "wait":
             time.sleep(st[1])
         elif op == "capture":
             capture(st[1])

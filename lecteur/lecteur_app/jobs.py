@@ -59,12 +59,18 @@ def _tie(proc):
         pass
 
 
-def popen(args):
+def popen(args, stdout=False, priority=None):
+    """ffmpeg en arriere-plan, sans console. stdout=True : sortie lue par l'appelant (images brutes), erreurs
+    jetees ; sinon les messages d'erreur sont lisibles sur stderr. priority : classe de priorite Windows
+    (BELOW_NORMAL par defaut)."""
     exe = paths.ffmpeg_exe()
     if not exe:
         return None
-    p = subprocess.Popen([exe, "-nostdin", "-hide_banner", *args], stdout=subprocess.DEVNULL,
-                         stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, creationflags=paths.SUBPROC_FLAGS)
+    flags = paths.CREATE_NO_WINDOW | (priority or paths.BELOW_NORMAL)
+    p = subprocess.Popen([exe, "-nostdin", "-hide_banner", *args],
+                         stdout=subprocess.PIPE if stdout else subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL if stdout else subprocess.PIPE, stdin=subprocess.DEVNULL,
+                         creationflags=flags)
     _tie(p)
     return p
 

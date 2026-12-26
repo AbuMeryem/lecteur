@@ -41,6 +41,7 @@ class NoPlayer(QObject):
     subtitleTrack = _c(str, "off")
     subtitleText = _c(str, "")
     subtitleTop = _c(bool, False)
+    subtitleZones = _c("QVariantList", [])
     videoWidth = _c(int, 0)
     videoHeight = _c(int, 0)
     aspect = _c(float, 16 / 9)

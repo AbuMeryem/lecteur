@@ -48,7 +48,8 @@ a = Analysis(
                    "PySide6.QtSvg"],
     excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets", "PySide6.QtWebEngineQuick",
               "PySide6.Qt3DCore", "PySide6.QtCharts", "PySide6.QtDataVisualization", "PySide6.QtWidgets",
-              "PySide6.QtPdf", "PySide6.QtDesigner", "numpy", "PIL"],
+              "PySide6.QtPdf", "PySide6.QtDesigner", "PIL"],
+    # numpy : reperage du texte incruste dans l'image (incrustes.py), calcul sur la bande basse de chaque image
     noarchive=False,
 )
 a.binaries = [b for b in a.binaries if keep(b[0])]

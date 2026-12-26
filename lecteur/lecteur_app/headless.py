@@ -23,8 +23,11 @@ class HeadlessHost:
         self.win.setGeometry(0, 0, w, h)
         self.engine = QQmlEngine()
         self.root = None
-        self.rc.renderRequested.connect(self._mark)
-        self.rc.sceneChanged.connect(self._mark)
+        # En file d'attente, jamais en direct : sceneChanged part aussi PENDANT sync(), verrou de l'image tenu ; un
+        # appel Python direct y attend le GIL, que le fil d'affichage de VLC tient en attendant ce verrou (blocage
+        # total constate le 26/12 sur un fichier 4K HDR).
+        self.rc.renderRequested.connect(self._mark, Qt.ConnectionType.QueuedConnection)
+        self.rc.sceneChanged.connect(self._mark, Qt.ConnectionType.QueuedConnection)
         self.timer = QTimer()
         self.timer.setInterval(4)
         self.timer.timeout.connect(self.render)

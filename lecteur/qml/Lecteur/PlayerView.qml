@@ -346,11 +346,26 @@ Item {
             enabled: !Motion.reduced
             SpringAnimation { spring: Motion.smoothSpring; damping: Motion.smoothDamping; epsilon: Motion.epsilon }
         }
+        // texte incruste dans l'image (generique, lieu) : la replique monte si ce texte occupe la place qu'elle
+        // prendrait au repos. Place au repos = bloc de deux lignes, toute la largeur du texte, pose a restBottom,
+        // ramenee en fractions de l'image (peut deborder dans une bande noire : rien a eviter la). Meme rectangle
+        // pour toutes les repliques : une sequence de generique ne fait pas monter l'une et descendre l'autre.
+        FontMetrics { id: subFm; font: subText.font }
+        readonly property bool burnTop: {
+            const z = player.subtitleZones
+            const vr = pv.videoRect
+            if (!z || z.length === 0 || vr.width <= 0 || vr.height <= 0) return false
+            const x0 = subText.x, x1 = subText.x + subText.width
+            const y1 = subs.restBottom, y0 = y1 - 2 * subFm.height
+            return player.zonesHit(z, (x0 - vr.x) / vr.width, (y0 - vr.y) / vr.height,
+                                   (x1 - vr.x) / vr.width, (y1 - vr.y) / vr.height)
+        }
         Text {
             id: subText
+            objectName: "subText"
             width: Math.min(pv.width * 0.8, pv.width - 2 * pv.sideM)
             x: (pv.width - width) / 2
-            y: player.subtitleTop ? pv.videoRect.y + pv.videoRect.height * 0.06 : subs.animBottom - height
+            y: (player.subtitleTop || subs.burnTop) ? pv.videoRect.y + pv.videoRect.height * 0.06 : subs.animBottom - height
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             textFormat: Text.StyledText

@@ -6,7 +6,7 @@ import time
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
-from . import audiosession, hdr, jobs, langues, subtitles, titres, tracks
+from . import audiosession, hdr, incrustes, jobs, langues, subtitles, titres, tracks
 from .library import is_finished
 from .video import VideoBridge
 
@@ -39,6 +39,7 @@ class Player(QObject):
     resumed = Signal(int)            # reprise automatique appliquee (ms)
     notice = Signal(str)             # message court pour l'OSD
     _extracted = Signal(dict)        # thread ffmpeg -> GUI
+    _window_ready = Signal(dict)     # fenetre de sous-titres extraite (thread ffmpeg -> GUI)
     _probed = Signal(list)
     _hdr_found = Signal(str, str, str, str)
 
@@ -76,11 +77,20 @@ class Player(QObject):
         self._sub_key = "off"
         self._sub_text = ""
         self._sub_top = False
+        self._sub_zones = []           # texte incruste a eviter, fige au debut de la replique (pas de saut ensuite)
+        self._zone_key = None          # (debut, fin) des repliques pour lesquelles les zones ont ete decidees
+        self.incrust = incrustes.Analyse()
         self._cues = None
         self._ext = []                 # sous-titres externes texte : [{path, label, detail}]
         self._embedded_spu = None      # ids VLC des pistes integrees (avant ajout de fichiers)
         self._spu_info = {}            # id VLC -> {codec, ordinal, text}
         self._extracted_files = {}     # ordinal -> srt
+        self._window_files = {}        # ordinal -> fenetre d'une minute lue en attendant le fichier entier
+        self._window_span = (0, 0)     # (debut, fin deja lue) de la fenetre en place
+        self._window_target = None
+        self._window_req = 0
+        self._gap_since = None         # depuis quand notre texte ne couvre pas la position (lecture en cours)
+        self._gap = False              # trou de plus de GAP_S : VLC dessine la piste en attendant (jamais rien)
         self._ff_subs = None           # codecs des flux sous-titres selon ffmpeg (ordre conteneur)
         self._pending_ass = []
         self._vw = self._vh = 0
@@ -94,6 +104,7 @@ class Player(QObject):
         self._t_opened = 0.0
         self.first_frame_ms = None
         self._extracted.connect(self._on_extracted)
+        self._window_ready.connect(self._on_window)
         self._probed.connect(self._on_probed)
         self._hdr_lut = ""
         self._hdr_found.connect(self._on_hdr)
@@ -181,7 +192,18 @@ class Player(QObject):
 
     @Property(bool, notify=subtitleTextChanged)
     def subtitleTop(self):
+        """Consigne du fichier : replique en haut ({\\an8}, style du haut, line: WebVTT)."""
         return self._sub_top
+
+    @Property("QVariantList", notify=subtitleTextChanged)
+    def subtitleZones(self):
+        """Texte incruste dans l'image pendant la replique affichee : [[x0, y0, x1, y1]] en fractions de l'image.
+        La vue monte la replique si l'une de ces zones recouvre la place du sous-titre au repos."""
+        return self._sub_zones
+
+    @Slot("QVariantList", float, float, float, float, result=bool)
+    def zonesHit(self, zones, x0, y0, x1, y1):
+        return incrustes.touche(zones, x0, y0, x1, y1)
 
     @Property(int, notify=videoChanged)
     def videoWidth(self):
@@ -243,6 +265,7 @@ class Player(QObject):
         self.bridge.clear()
         self.mp.stop()
         self.thumbs.cancel()
+        self.incrust.cancel()
         self._path = path
         self.bridge.hdr = ""
         self._hdr_lut = ""
@@ -255,9 +278,15 @@ class Player(QObject):
         self._audio_id, self._sub_key = -1, "off"
         self._embedded_spu = None
         self._spu_info, self._extracted_files, self._ff_subs = {}, {}, None
+        for f in self._window_files.values():
+            self._forget(f)
+        self._window_files, self._window_span, self._window_target = {}, (0, 0), None
+        self._window_req += 1
+        self._gap_since, self._gap = None, False
         self._pending_ass = []
         self._cues = None
-        self._set_sub_text("", False)
+        self._zone_key = None
+        self._set_sub_text("", False, [])
         self._vw = self._vh = 0
         self._sar, self._fps = 1.0, 0.0
         self._scans = 0
@@ -286,6 +315,9 @@ class Player(QObject):
         if self._gate:
             self.mp.audio_set_mute(True)
         self.mp.play()
+        # texte incruste dans l'image (generique, lieux) : analyse devant la lecture, des maintenant (la 1re
+        # replique peut traduire un carton des la 1re seconde) ; ffmpeg en priorite la plus basse
+        self.incrust.start(path, self._resume_to)
         # sous-titres voisins : texte dessine par nous, ASS confie a VLC (rendu fidele du style)
         for sp in subtitles.neighbours(path):
             if self._ass_complex(sp):
@@ -433,10 +465,11 @@ class Player(QObject):
                 self._vw, self._vh = vw, vh
                 self.bridge.crop_to_visible(vw, vh)
                 self.videoChanged.emit()
-        if self._cues is not None:
-            txt, top = self._cues.at(self._time)
-            self._set_sub_text(txt, top)
+        self._watch_gap()
+        if self._cues is not None and not self._gap:
+            self._show_cues(self._time)
         if self._state in ("playing", "paused"):
+            self._need_window(self._time)          # fenetre suivante avant d'arriver au bout de celle-ci
             self._enforce_spu()
         now = time.monotonic()
         if self._state == "playing" and now - self._last_save > 10:
@@ -625,28 +658,121 @@ class Player(QObject):
                 v["text"] = False
         self._start_extraction()
 
+    def _text_ords(self):
+        return [(v["ordinal"], v["kind"]) for v in self._spu_info.values() if v["text"] and v["ordinal"] is not None]
+
     def _start_extraction(self):
         if self._ff_subs is None or not self._spu_info or getattr(self, "_extract_started", None) == self._path:
             return
-        ords = [(v["ordinal"], v["kind"]) for v in self._spu_info.values() if v["text"] and v["ordinal"] is not None]
+        ords = self._text_ords()
         if not ords:
             return
         self._extract_started = self._path
         path = self._path
-        subtitles.extract_text_tracks(path, ords, lambda res: self._extracted.emit({"path": path, "files": res}))
+        self._window_req += 1
+        req = self._window_req
+        start = max(0, self._time - 5000)
+        self._window_target = start
+        # d'abord une fenetre d'une minute autour de la position, servie au fil de sa lecture, puis le fichier
+        # entier (qui la remplace)
+        subtitles.extract_text_tracks(
+            path, ords, lambda res: self._extracted.emit({"path": path, "files": res}),
+            window=(start, self._window_cb(path, req), req, lambda: self._window_req == req))
+
+    def _window_cb(self, path, req):
+        return lambda res, a, b, final: self._window_ready.emit({"path": path, "files": res, "a": a, "b": b,
+                                                                 "req": req, "final": final})
+
+    def _need_window(self, ms):
+        """Saut hors de la fenetre deja extraite, ou bout de fenetre proche, extraction complete pas encore prete :
+        fenetre suivante. Une seule demande a la fois, sauf saut hors de celle qui est demandee."""
+        v = self._spu_info.get(int(self._sub_key[4:])) if self._sub_key.startswith("vlc:") else None
+        if not v or not v["text"] or v["ordinal"] is None or v["ordinal"] in self._extracted_files:
+            return
+        if getattr(self, "_extract_started", None) != self._path:
+            return                      # l'extraction n'a pas commence : elle partira de la position courante
+        a, b = self._window_span
+        if a <= ms < b - 20000:
+            return
+        t = self._window_target
+        if t is not None and t <= ms < t + subtitles.WINDOW_MS - 20000:
+            return                      # deja demandee (ou en cours)
+        start = max(0, ms - 5000)
+        self._window_target = start
+        path, ords = self._path, self._text_ords()
+        self._window_req += 1
+        req = self._window_req
+        jobs.background(subtitles.extract_window, path, ords, start, self._window_cb(path, req), req,
+                        lambda: self._window_req == req)
+
+    @Slot(dict)
+    def _on_window(self, d):
+        """Avancee d'une fenetre (plusieurs fois par seconde pendant sa lecture), puis sa fin (final)."""
+        files, final = d.get("files", {}), bool(d.get("final"))
+        if d.get("path") != self._path or d.get("req") != self._window_req:
+            if final:                                     # demande depassee : ffmpeg est arrete, fichiers a retirer
+                for f in files.values():
+                    self._forget(f)
+            return
+        a, b = d["a"], d["b"]
+        oa, ob = self._window_span
+        if self._window_files and oa <= self._time < ob and not a <= self._time < b:
+            # la fenetre en place couvre la position, la nouvelle pas encore (ou jamais, en cas d'echec) : on la
+            # garde, sinon la replique affichee disparaitrait le temps que la nouvelle se remplisse
+            if final:
+                for f in files.values():
+                    if f not in self._window_files.values():
+                        self._forget(f)
+            return
+        for f in self._window_files.values():
+            if f not in files.values():
+                self._forget(f)
+        self._window_files = {}
+        for o, f in files.items():
+            if self._ass_layout(f, o):
+                if final:
+                    self._forget(f)
+                continue
+            self._window_files[o] = f
+        self._window_span = (a, b)
+        if final and b < a + subtitles.WINDOW_MS - subtitles.WINDOW_MARGIN and b - a > 5000:
+            self._window_target = None          # lecture lente, arretee avant la fin : la suite sera redemandee
+        if self._sub_key.startswith("vlc:"):
+            self._select_vlc(int(self._sub_key[4:]), quiet=True, keep=True)
+
+    @staticmethod
+    def _forget(f):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
+    def _ass_layout(self, f, o):
+        """Piste ASS mise en page (positions, karaoke) : VLC (libass) la rend fidelement, on ne la dessine pas."""
+        if not f.endswith(".ass"):
+            return False
+        try:
+            complex_ = subtitles.ass_is_complex(subtitles.read_text(f))
+        except Exception:
+            complex_ = True
+        if complex_:
+            for v in self._spu_info.values():
+                if v["ordinal"] == o:
+                    v["text"] = False
+        return complex_
 
     @Slot(dict)
     def _on_extracted(self, d):
         if d.get("path") != self._path:
             return
         for o, f in d.get("files", {}).items():
-            if f.endswith(".ass"):
-                try:
-                    if subtitles.ass_is_complex(subtitles.read_text(f)):
-                        continue      # mise en page ASS : on laisse VLC (libass) la rendre fidelement
-                except Exception:
-                    continue
+            if self._ass_layout(f, o):
+                continue
             self._extracted_files[o] = f
+        for f in self._window_files.values():
+            self._forget(f)
+        self._window_files, self._window_span, self._window_target = {}, (0, 0), None
+        self._window_req += 1               # une fenetre encore en lecture s'arrete et retire ses fichiers
         if self._sub_key.startswith("vlc:"):
             self._select_vlc(int(self._sub_key[4:]), quiet=True)
 
@@ -694,12 +820,56 @@ class Player(QObject):
         else:
             self._rebuild_subs()
 
+    GAP_S = 3.0     # s de lecture sans que notre texte couvre la position : au-dela, VLC dessine la piste
+
+    def _ours(self):
+        """Infos de la piste choisie si c'est une piste texte que NOUS dessinons, sinon None."""
+        if not self._sub_key.startswith("vlc:"):
+            return None
+        v = self._spu_info.get(int(self._sub_key[4:]))
+        return v if v and v["text"] and v["ordinal"] is not None else None
+
+    def _covered(self):
+        """Notre texte sait-il quoi afficher a la position courante ? (fichier entier lu, ou fenetre qui la contient)"""
+        v = self._ours()
+        if v is None:
+            return True
+        if self._cues is None:
+            return False
+        if v["ordinal"] in self._extracted_files:
+            return True
+        a, b = self._window_span
+        return a <= self._time < b
+
+    def _watch_gap(self):
+        """Filet (25/12, 3 minutes sans sous-titres sur un gros fichier) : si notre texte ne couvre pas la position
+        pendant plus de GAP_S de lecture (disque lent, ffmpeg en echec), VLC dessine la piste en attendant, avec sa
+        police. Des que notre texte couvre, il reprend la main."""
+        if self._covered():
+            if self._gap:
+                self._gap = False
+                self._zone_key = None
+            self._gap_since = None
+        elif self._state == "playing":
+            now = time.monotonic()
+            if self._gap_since is None:
+                self._gap_since = now
+            elif not self._gap and now - self._gap_since > self.GAP_S:
+                self._gap = True
+                self._set_sub_text("", False, [])
+        else:
+            self._gap_since = None              # en pause : le delai repart de zero a la reprise
+
     def _wanted_spu(self):
-        """Piste que VLC doit incruster : uniquement celle choisie quand NOTRE texte ne la dessine pas
-        (sous-titres image, ASS mis en page, ou texte dont l'extraction n'est pas encore prete)."""
-        if self._cues is None and self._sub_key.startswith("vlc:"):
-            return int(self._sub_key[4:])
-        return -1
+        """Piste que VLC doit incruster : celle choisie quand NOTRE texte ne peut pas la dessiner (sous-titres
+        image, ASS mis en page). Une piste texte n'est pas confiee a VLC le temps de l'extraction (sa police
+        s'affichait au demarrage), sauf trou de plus de GAP_S (voir _watch_gap)."""
+        if not self._sub_key.startswith("vlc:"):
+            return -1
+        tid = int(self._sub_key[4:])
+        if self._ours() is not None:
+            return tid if self._gap else -1
+        return tid if self._cues is None else -1
 
     def _enforce_spu(self):
         """Une seule source : si VLC incruste autre chose que la piste voulue (nouveau media apres boucle ou
@@ -708,39 +878,66 @@ class Player(QObject):
         if self.mp.video_get_spu() != want and (want == -1 or want in self._spu_info):
             self.mp.video_set_spu(want)
 
-    def _set_sub_text(self, txt, top):
-        if txt != self._sub_text or top != self._sub_top:
-            self._sub_text, self._sub_top = txt, top
+    def _set_sub_text(self, txt, top, zones=None):
+        zones = self._sub_zones if zones is None else zones
+        if txt != self._sub_text or top != self._sub_top or zones != self._sub_zones:
+            self._sub_text, self._sub_top, self._sub_zones = txt, top, zones
             self.subtitleTextChanged.emit()
 
-    def _select_vlc(self, tid, quiet=False):
+    def _show_cues(self, ms):
+        """Replique(s) a l'instant ms. Le texte incruste a eviter est decide au DEBUT de la replique puis fige :
+        un resultat d'analyse arrive pendant qu'elle est affichee ne servira qu'a la suivante (jamais de saut).
+        Une consigne du fichier (haut ou bas impose) passe avant."""
+        txt, pos, a, b = self._cues.at(ms)
+        if not txt:
+            self._zone_key = None
+            self._set_sub_text("", False, [])
+            return
+        zones = self._sub_zones
+        if (a, b) != self._zone_key:
+            new = [] if pos else self.incrust.zones(a, b)
+            if self._zone_key and self._zone_key[0] <= ms < self._zone_key[1]:
+                # une replique arrive pendant qu'une autre est encore affichee : on ne retire rien (un saut en
+                # arriere, lui, repart de zero)
+                new = new + [z for z in self._sub_zones if z not in new]
+            zones, self._zone_key = new, (a, b)
+        self._set_sub_text(txt, pos == "top", zones)
+
+    def _select_vlc(self, tid, quiet=False, keep=False):
+        """keep : simple rechargement des repliques de la piste deja choisie (avancee d'une fenetre) : la replique
+        affichee garde sa place, et le filet (_gap) reste juge par _watch_gap."""
         v = self._spu_info.get(tid)
         srt = None
-        if v and v["text"] and v["ordinal"] is not None:
-            srt = self._extracted_files.get(v["ordinal"])
+        ours = bool(v and v["text"] and v["ordinal"] is not None)        # piste texte : dessinee par nous
+        if ours:
+            srt = self._extracted_files.get(v["ordinal"]) or self._window_files.get(v["ordinal"])
+        if not keep:
+            self._gap_since, self._gap = None, False
         if srt:
             try:
                 self._cues = subtitles.Cues(subtitles.load(srt))
-                self.mp.video_set_spu(-1)
             except Exception:
                 self._cues = None
-                self.mp.video_set_spu(tid)
         else:
             self._cues = None
-            self._set_sub_text("", False)
-            self.mp.video_set_spu(tid)
         self._sub_key = f"vlc:{tid}"
-        if self._cues is not None:
-            txt, top = self._cues.at(self._time)
-            self._set_sub_text(txt, top)
+        if self._cues is None:
+            self._set_sub_text("", False, [])
+        if not keep:
+            self._zone_key = None
+        self._watch_gap()
+        self.mp.video_set_spu(self._wanted_spu())
+        if self._cues is not None and not self._gap:
+            self._show_cues(self._time)
         if not quiet:
             self.tracksChanged.emit()
 
     @Slot(str)
     def selectSubtitle(self, key):
+        self._zone_key = None
         if key == "off":
             self._cues = None
-            self._set_sub_text("", False)
+            self._set_sub_text("", False, [])
             self.mp.video_set_spu(-1)
             self._sub_key = "off"
         elif key.startswith("vlc:"):
@@ -752,12 +949,12 @@ class Player(QObject):
                     self._cues = subtitles.Cues(subtitles.load(self._ext[i]["path"]))
                 except Exception:
                     self._cues = None
+                    self._set_sub_text("", False, [])
                     self.notice.emit("Sous-titres illisibles")
                     return
                 self.mp.video_set_spu(-1)
                 self._sub_key = key
-                txt, top = self._cues.at(self._time)
-                self._set_sub_text(txt, top)
+                self._show_cues(self._time)
         self._rebuild_subs()
 
     @Slot(str)
@@ -858,9 +1055,10 @@ class Player(QObject):
             self.mp.set_time(ms)
         self._time = ms
         self.timeChanged.emit()
-        if self._cues is not None:
-            txt, top = self._cues.at(ms)
-            self._set_sub_text(txt, top)
+        self.incrust.focus(ms)
+        self._need_window(ms)
+        if self._cues is not None and not self._gap:
+            self._show_cues(ms)
 
     @Slot(float)
     def seekBy(self, delta):
@@ -937,6 +1135,7 @@ class Player(QObject):
             pass
         self.timer.stop()
         self.thumbs.cancel()
+        self.incrust.cancel()
         self.bridge.shutdown()
         self.mp.stop()
         self.mp.release()

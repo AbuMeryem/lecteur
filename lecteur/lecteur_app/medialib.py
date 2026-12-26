@@ -50,7 +50,7 @@ def parse(path):
     m = _EP.match(stem)
     if m:
         show = _clean(m.group("show") or "")
-        if not show:                                   # « S01E02.mkv » range dans « The Mentalist/Saison 1 »
+        if not show:                                   # « S01E02.mkv » range dans « Ma Serie/Saison 1 »
             d = os.path.dirname(path)
             while d and re.match(r"(?i)^(saison|season|s)\s*\d+$", os.path.basename(d)):
                 d = os.path.dirname(d)
@@ -507,7 +507,7 @@ class MediaLib(QObject):
         return out
 
     def _tile(self, it):
-        """Vue d'une video de l'historique pour l'accueil : titre propre (« The Mentalist », « S2, É17 »)."""
+        """Vue d'une video de l'historique pour l'accueil : titre propre (« Ma Serie », « S2, É17 »)."""
         v = self.library._view(it)
         info = parse(it["path"])
         known = os.path.normcase(it["path"]) in self._known()

@@ -130,11 +130,13 @@ def watch_hangs(app, view=None):
     t.timeout.connect(lambda: beat.__setitem__(0, time.monotonic()))
     t.start()
     app._hang_timer = t
-    # fil de dessin : heure de la derniere image affichee (emis depuis ce fil, connexion directe)
-    drawn = [time.monotonic()]
+    # heure de la derniere image affichee : jamais d'appel Python direct depuis le fil de dessin (voir frameclock)
+    class _Never:
+        mono = time.monotonic()
+    drawn = _Never
     if view is not None:
-        from PySide6.QtCore import Qt as _Qt
-        view.frameSwapped.connect(lambda: drawn.__setitem__(0, time.monotonic()), _Qt.ConnectionType.DirectConnection)
+        from . import frameclock
+        drawn = frameclock.attach(view)
         view.sceneGraphError.connect(lambda e, m: print(time.strftime("%Y-%m-%d %H:%M:%S"), "erreur de rendu :", e, m, flush=True))
 
     def watch():
@@ -152,7 +154,7 @@ def watch_hangs(app, view=None):
                     pass
             # interface ET dessin figes 8 s (fil de dessin bloque, fermeture qui l'attend) :
             # le processus resterait sans fenetre dans le Gestionnaire des taches -> arret d'office
-            if late > 8 and time.monotonic() - drawn[0] > 8:
+            if late > 8 and time.monotonic() - drawn.mono > 8:
                 try:
                     print(time.strftime("%Y-%m-%d %H:%M:%S"), "interface et rendu figes : arret d'office", flush=True)
                     faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
