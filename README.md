@@ -16,6 +16,7 @@ Pour en faire le lecteur par défaut, voir [plus bas](#lecteur-par-défaut).
 
 - Choisit seul la version originale et les sous-titres français complets. Si le film n'a pas de version originale, il n'affiche que les sous-titres forcés.
 - Sous-titres en Inter semi-gras, avec un halo noir. La taille et la position reprennent celles de Netflix.
+- Au premier lancement, une police de sous-titres (« WTH Sous-titres », dérivée d'Inter) est installée pour l'utilisateur courant, pour que le moteur de VLC dessine avec la même lettre quand il prend le relais.
 - Les sous-titres montent en haut de l'image quand un générique, un lieu ou des sous-titres incrustés occupent le bas, et y restent pendant tout le générique, comme le font les sous-titreurs professionnels.
 - Image fidèle : la bonne matrice de couleur pour chaque film, du HDR affiché sans bandes, de la 4K réduite proprement à la taille de l'écran.
 - 24 images/s régulières en 4K HDR, calculées par la carte graphique dédiée quand il y en a une.

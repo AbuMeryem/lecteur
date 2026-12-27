@@ -174,8 +174,10 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 property point p0
-                onPressed: function(m) { p0 = Qt.point(m.x, m.y) }
-                onPositionChanged: function(m) { if (pressed && (Math.abs(m.x - p0.x) > 4 || Math.abs(m.y - p0.y) > 4)) fenetre.startMove() }
+                preventStealing: true          // la liste ne prend pas le geste
+                property bool moved: false      // un seul depart par geste
+                onPressed: function(m) { p0 = Qt.point(m.x, m.y); moved = false }
+                onPositionChanged: function(m) { if (pressed && !moved && (Math.abs(m.x - p0.x) > 4 || Math.abs(m.y - p0.y) > 4)) { moved = true; fenetre.startMove() } }
                 onDoubleClicked: fenetre.toggleMaximize()
             }
             Row {
@@ -506,7 +508,7 @@ Item {
                             TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 30 }
                             HLabel {
                                 width: parent.width
-                                text: (modelData.sub ? modelData.sub + " · " : "") + home.remain(modelData.remaining)
+                                text: (modelData.sub ? modelData.sub + ", " : "") + home.remain(modelData.remaining)
                                 font.pixelSize: 14; weight: 600; color: "#BFF7F5F3"; tabular: true
                                 bottomPadding: 8
                             }
@@ -569,7 +571,7 @@ Item {
                                 spacing: 6
                                 TitleLogo { width: parent.width; title: modelData.name; logo: modelData.logo || ""; logoH: 26 }
                                 HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
-                                        text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
+                                        text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? ", " + modelData.next : "") }
                             }
                         }
                     }
@@ -617,7 +619,7 @@ Item {
                                 spacing: 6
                                 TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 26 }
                                 HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
-                                        text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
+                                        text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? ", " : "") + home.dur(modelData.duration) : "") }
                             }
                         }
                     }
@@ -706,7 +708,7 @@ Item {
                             spacing: 6
                             TitleLogo { width: parent.width; title: modelData.name; logo: modelData.logo || ""; logoH: 26 }
                             HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
-                                    text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? " · " + modelData.next : "") }
+                                    text: modelData.seasons + (modelData.seasons > 1 ? " saisons" : " saison") + (modelData.next ? ", " + modelData.next : "") }
                         }
                     }
                 }
@@ -747,7 +749,7 @@ Item {
                             spacing: 6
                             TitleLogo { width: parent.width; title: modelData.title; logo: modelData.logo || ""; logoH: 26 }
                             HLabel { width: parent.width; font.pixelSize: 14; color: Theme.dim; tabular: true
-                                    text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? " · " : "") + home.dur(modelData.duration) : "") }
+                                    text: (modelData.year ? modelData.year : "") + (modelData.duration > 0 ? (modelData.year ? ", " : "") + home.dur(modelData.duration) : "") }
                         }
                     }
                 }

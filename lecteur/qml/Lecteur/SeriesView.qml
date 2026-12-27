@@ -39,10 +39,14 @@ Item {
 
     MouseArea {
         anchors.left: parent.left; anchors.right: parent.right
-        height: sv.topPad
+        height: sv.topPad - 8
+        z: 1                            // au-dessus de la liste, qui recouvrait la zone
+        enabled: flick.contentY < 8
         property point p0
-        onPressed: function(m) { p0 = Qt.point(m.x, m.y) }
-        onPositionChanged: function(m) { if (pressed && (Math.abs(m.x - p0.x) > 4 || Math.abs(m.y - p0.y) > 4)) fenetre.startMove() }
+        preventStealing: true          // la liste ne prend pas le geste
+        property bool moved: false      // un seul depart par geste
+        onPressed: function(m) { p0 = Qt.point(m.x, m.y); moved = false }
+        onPositionChanged: function(m) { if (pressed && !moved && (Math.abs(m.x - p0.x) > 4 || Math.abs(m.y - p0.y) > 4)) { moved = true; fenetre.startMove() } }
         onDoubleClicked: fenetre.toggleMaximize()
     }
 
@@ -142,7 +146,7 @@ Item {
                             const n = sv.info.seasons.length
                             p.push(n + (n > 1 ? " saisons" : " saison"))
                             if (sv.info.genres.length) p.push(sv.info.genres.slice(0, 2).join(", "))
-                            return p.join(" · ")
+                            return p.join(", ")
                         }
                     }
                     Item { width: 1; height: 14; visible: summary.text !== "" }
@@ -296,7 +300,7 @@ Item {
                                 tabular: true
                                 text: {
                                     let t = modelData.duration > 0 ? sv.mins(modelData.duration) : ""
-                                    if (modelData.finished) t += (t ? " · " : "") + "Vu"
+                                    if (modelData.finished) t += (t ? ", " : "") + "Vu"
                                     else if (modelData.progress > 0 && modelData.duration > 0)
                                         t = sv.mins(modelData.duration * (1 - modelData.progress)) + " restantes"
                                     return t

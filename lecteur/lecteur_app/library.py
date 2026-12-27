@@ -73,6 +73,8 @@ class Library(QObject):
         self.items = _load_json(self.path, [])
         if not isinstance(self.items, list):
             self.items = []
+        # sans extension : un programme ouvert par erreur, pas une video (ffprobe propose en vitrine, 27/12)
+        self.items = [it for it in self.items if os.path.splitext(it.get("path", ""))[1]]
         for it in self.items:                 # entrees arretees au generique avant la regle des 90 %
             if not it.get("finished") and is_finished(it.get("position", 0), it.get("duration", 0)):
                 it["finished"], it["position"] = True, 0
@@ -93,6 +95,8 @@ class Library(QObject):
     # ---- appele par le lecteur ----
     def opened(self, path, duration_ms=0):
         path = os.path.abspath(path)
+        if not os.path.splitext(path)[1]:
+            return
         it = self._find(path)
         if it is None:
             it = {"path": path, "position": 0, "duration": 0, "thumb": ""}

@@ -337,6 +337,9 @@ Item {
         const ctrl = e.modifiers & Qt.ControlModifier
         if (e.key === Qt.Key_O && ctrl) { openDialog.open(); e.accepted = true; return }
         if (page === "home" && e.key === Qt.Key_Escape && home.closeShow()) { e.accepted = true; return }
+        // bibliotheque : F bascule le plein ecran, Echap en sort (comme dans le lecteur)
+        if (page === "home" && (e.key === Qt.Key_F || e.key === Qt.Key_F11)) { fenetre.toggleFullScreen(); e.accepted = true; return }
+        if (page === "home" && e.key === Qt.Key_Escape && fenetre.fullScreen) { fenetre.setFullScreen(false); e.accepted = true; return }
         if (page !== "player" || !player.available) return
         const pv = playerView
         let done = true

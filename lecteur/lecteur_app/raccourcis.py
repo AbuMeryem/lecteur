@@ -33,6 +33,10 @@ def refresh_shortcut_icons():
     """A appeler au demarrage de l'exe installe ; ne fait rien si l'icone n'a pas change."""
     if not paths.FROZEN or sys.platform != "win32":
         return
+    # essai (donnees ailleurs) : ne jamais toucher aux vrais raccourcis. Le 25/12 un essai les a fait pointer vers
+    # une icone de son dossier, efface ensuite : fichier blanc sur le Bureau.
+    if os.environ.get("LECTEUR_DATA"):
+        return
     jobs.background(_run)
 
 

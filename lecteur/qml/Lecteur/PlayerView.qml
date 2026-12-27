@@ -288,7 +288,8 @@ Item {
             if (pressed && !moved && (Math.abs(m.x - pressPos.x) > 4 || Math.abs(m.y - pressPos.y) > 4)) {
                 moved = true
                 clickTimer.stop()
-                if (!fenetre.fullScreen && !pv.pip) fenetre.startMove()
+                // agrandie : seulement depuis la bande du haut, un clic qui glisse sur l'image ne la rapetisse pas
+                if (!fenetre.fullScreen && !pv.pip && (!fenetre.maximized || pressPos.y < 80)) fenetre.startMove()
             }
             if (pressed && moved && pv.pip) pv.pipDrag()
         }
@@ -470,7 +471,7 @@ Item {
                     }
                 }
             }
-            WindowButtons { id: winButtons; anchors.verticalCenter: topGlass.verticalCenter }
+            WindowButtons { id: winButtons; inFullScreen: false; anchors.verticalCenter: topGlass.verticalCenter }
         }
 
         // message en haut a droite, sous la capsule (MOTION.md 3.8)

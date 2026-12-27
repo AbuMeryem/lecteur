@@ -273,6 +273,7 @@ class WindowControl(QObject):
         self._pip = False
         self._saved = None
         self._was_max = False
+        self._normal_rect = None
         if view is not None:
             view.visibilityChanged.connect(self._sync)
 
@@ -308,8 +309,41 @@ class WindowControl(QObject):
 
     @Slot()
     def startMove(self):
-        if self.view is not None and not self._full and not self._max:
-            self.view.startSystemMove()
+        """Glisser la barre du haut. Agrandie ou plein ecran : la fenetre reprend d'abord sa taille normale SOUS la
+        souris, a la meme proportion de sa largeur, puis la suit (Windows, Chrome). Avant le 27/12 : refuse."""
+        if self.view is None or self._pip:
+            return
+        if self._full or self._max:
+            self._restore_under_cursor()
+        self.view.startSystemMove()
+
+    def _restore_under_cursor(self):
+        if os.name != "nt":
+            self.view.showNormal()
+            return
+        hwnd = int(self.view.winId())
+        n = self._normal_rect if self._full else self._placement_normal()
+        r, c = wintypes.RECT(), wintypes.POINT()
+        user32.GetWindowRect(hwnd, ctypes.byref(r))
+        user32.GetCursorPos(ctypes.byref(c))
+        if not n:
+            n = (0, 0, (r.right - r.left) * 2 // 3, (r.bottom - r.top) * 2 // 3)
+        w, h = n[2] - n[0], n[3] - n[1]
+        x = c.x - round(w * (c.x - r.left) / max(1, r.right - r.left))
+        y = c.y - min(c.y - r.top, h // 4)
+        self._to_normal((x, y, x + w, y + h))
+
+    def _to_normal(self, rect):
+        """Quitte plein ecran ou agrandie pour le rectangle donne (pixels physiques), sans les transitions Windows."""
+        self._transitions(False)
+        QTimer.singleShot(700, lambda: self._transitions(True))
+        self._was_max = False
+        self.view.fullscreen = False
+        self.view.showNormal()
+        self.view.apply_native_style()
+        if rect and os.name == "nt":
+            user32.SetWindowPos(int(self.view.winId()), None, rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1],
+                                SWP_NOZORDER | SWP_NOACTIVATE)
 
     @Slot()
     def toggleFullScreen(self):
@@ -411,10 +445,12 @@ class WindowControl(QObject):
     @Slot()
     def toggleMaximize(self):
         if self.view is None:
-            self._max = not self._max
+            self._max = not (self._max or self._full)
+            self._full = False
             self.changed.emit()
             return
-        if self._full:
+        if self._full:                       # bibliotheque en plein ecran : le bouton rend une vraie fenetre
+            self._to_normal(self._normal_rect)
             return
         self.view.showNormal() if self._max else self.view.showMaximized()
 

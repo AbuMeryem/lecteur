@@ -735,6 +735,7 @@ class Runner(QObject):
                 self.log("bilan panne " + json.dumps(b, ensure_ascii=False))
                 self.verifie("filet : VLC dessine quand notre texte ne vient pas",
                              vlc is not None and choix is not None and 2.5 <= vlc - choix <= 6, f"{b}")
+            self.step(lambda: self.capture("st-panne"))          # la lettre de VLC doit etre la notre (police.py)
             self.step(bilan_panne)
             return
         if not lente:

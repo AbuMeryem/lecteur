@@ -6,7 +6,7 @@ import time
 
 from PySide6.QtCore import QObject, Property, QTimer, QUrl, Signal, Slot
 
-from . import audiosession, hdr, incrustes, jobs, langues, subtitles, titres, tracks
+from . import audiosession, hdr, incrustes, jobs, langues, police, subtitles, titres, tracks
 from .library import is_finished
 from .video import VideoBridge
 
@@ -52,7 +52,8 @@ class Player(QObject):
         self.mute_output = mute_output
         # Essais muets : sortie audio factice. Ne JAMAIS baisser le volume a 0 pour se taire :
         # VLC regle le volume de la session Windows, que Windows memorise pour Lecteur.exe.
-        self.inst = vlc.Instance(*(VLC_ARGS + (["--aout=dummy"] if mute_output else [])))
+        police.installer()
+        self.inst = vlc.Instance(*(VLC_ARGS + police.ARGS + (["--aout=dummy"] if mute_output else [])))
         self.mp = self.inst.media_player_new()
         self.bridge = VideoBridge(vlc_dir)
         self.bridge.install(self.mp)
@@ -542,7 +543,7 @@ class Player(QObject):
             label = lang or title or self._name_from_vlc(_dec(name)) or f"Piste {n}"
             parts = [title if (title and lang) else "", langues.channels_label(t.get("channels", 0)),
                      langues.AUDIO_CODECS.get(t.get("codec", ""), "")]
-            aud.append({"id": tid, "label": label, "detail": " · ".join(p for p in parts if p),
+            aud.append({"id": tid, "label": label, "detail": ", ".join(p for p in parts if p),
                         "code": (t.get("language") or "").lower(),
                         "raw": (t.get("description") or "") + " " + _dec(name)})
         self._audio = aud
@@ -792,7 +793,7 @@ class Player(QObject):
                 label = lang or title or self._name_from_vlc(v["name"]) or f"Piste {n}"
             codec = langues.SUB_CODECS.get(v["codec"], "")
             parts = langues.sub_detail(title if lang else "", codec)
-            out.append({"key": f"vlc:{tid}", "label": label, "detail": " · ".join(p for p in parts if p)})
+            out.append({"key": f"vlc:{tid}", "label": label, "detail": ", ".join(p for p in parts if p)})
         for i, e in enumerate(self._ext):
             out.append({"key": f"ext:{i}", "label": e["label"], "detail": e["detail"]})
         self._subs = out
@@ -813,7 +814,7 @@ class Player(QObject):
         name = langues.autonym(lang) if lang else None
         label = name or os.path.splitext(os.path.basename(path))[0]
         detail = {".srt": "SRT", ".vtt": "WebVTT"}.get(ext, ext[1:].upper())
-        self._ext.append({"path": path, "label": label, "detail": f"{detail} · fichier" if name else detail,
+        self._ext.append({"path": path, "label": label, "detail": f"{detail}, fichier" if name else detail,
                           "lang": langues.iso1(lang) if lang else None})
         if select:
             self.selectSubtitle(f"ext:{len(self._ext) - 1}")

@@ -79,7 +79,21 @@ def remove():
             lnk = os.path.join(folder, name)
             if os.path.isfile(lnk):
                 os.remove(lnk)
+    retirer_police()
     notify()
+
+
+def retirer_police():
+    """Police des sous-titres installee par l'appli (lecteur_app/police.py)."""
+    ttf = os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "Windows", "Fonts", "WthSousTitres.ttf")
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows NT\CurrentVersion\Fonts", 0,
+                            winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, "WTH Sous-titres (TrueType)")
+        ctypes.windll.gdi32.RemoveFontResourceW(ttf)
+        os.remove(ttf)
+    except OSError:
+        pass                        # absente, ou encore ouverte par un programme
 
 
 def notify():

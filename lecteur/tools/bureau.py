@@ -251,6 +251,16 @@ def main():
                 u.PostMessageW(h, WM_LBUTTONDBLCLK, 1, lp(st[1], st[2]))
                 u.PostMessageW(h, WM_LBUTTONUP, 0, lp(st[1], st[2]))
             time.sleep(0.05)
+        elif op == "drag":       # ["drag", x0, y0, x1, y1] : bouton enfonce, glisse, relache
+            x0, y0, x1, y1 = st[1:5]
+            u.PostMessageW(h, WM_MOUSEMOVE, 0, lp(x0, y0))
+            time.sleep(0.05)
+            u.PostMessageW(h, WM_LBUTTONDOWN, 1, lp(x0, y0))
+            for i in range(1, 11):
+                u.PostMessageW(h, WM_MOUSEMOVE, 1, lp(x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10))
+                time.sleep(0.03)
+            u.PostMessageW(h, WM_LBUTTONUP, 0, lp(x1, y1))
+            time.sleep(0.3)
         elif op == "key":
             u.PostMessageW(h, WM_KEYDOWN, st[1], 1)
             if len(st) > 2:

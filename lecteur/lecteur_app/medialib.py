@@ -498,12 +498,12 @@ class MediaLib(QObject):
                 out["show"] = k if k in self._shows else ""
             out["title"] = m.get("name") or show
             out["logo"] = self._logo("tv", re.sub(r"\s*\((\d{4})\)$", "", show), None)
-            out["meta"] = " · ".join(x for x in (f"Saison {s}, épisode {e}", me.get("title", ""), self._duree(dur)) if x)
+            out["meta"] = ", ".join(x for x in (f"Saison {s}, épisode {e}", me.get("title", ""), self._duree(dur)) if x)
             out["summary"] = me.get("summary", "")
         else:
             out["title"] = info[1]
             out["logo"] = self._logo("movie", info[1], info[2]) if info[0] == "film" else ""
-            out["meta"] = " · ".join(x for x in (str(info[2]) if info[2] else "", self._duree(self._file_ms(path) or (v or {}).get("duration", 0))) if x)
+            out["meta"] = ", ".join(x for x in (str(info[2]) if info[2] else "", self._duree(self._file_ms(path) or (v or {}).get("duration", 0))) if x)
         return out
 
     def _tile(self, it):

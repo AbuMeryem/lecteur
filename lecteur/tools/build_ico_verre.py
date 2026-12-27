@@ -1,15 +1,14 @@
 """Icone WatchTheHeck : triangle de lecture en verre sur plaque noire (rendu choisi le 09/12, assets/icone-source.png).
 - 24 px et plus : l'image source, fond blanc retire (remplissage depuis les bords), plaque recentree ;
-- 16 et 20 px : le verre deviendrait une tache grise, on redessine la meme icone
-  en vectoriel net (plaque noire, triangle clair aux coins adoucis), comme le font les icones d'Apple a 16 px.
+- 16 et 20 px : la meme image, pleine taille et eclaircie.
 Ecrit assets/lecteur.ico (PNG 16..256), assets/lecteur.png (256) et une planche de controle."""
 import collections
 import os
 import struct
 import sys
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QGuiApplication, QImage, QLinearGradient, QPainter, QPainterPath, QPen)
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ASSETS = os.path.join(HERE, "..", "assets")
@@ -63,10 +62,10 @@ def detoure(src):
     return out.copy(x0, y0, x1 - x0 + 1, y1 - y0 + 1)
 
 
-def depuis_image(plate, n):
+def depuis_image(plate, n, fill=FILL):
     img = QImage(n, n, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
-    s = n * FILL
+    s = n * fill
     # reduction par paliers de 2 (filtre propre), puis a la taille exacte
     cur = plate.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
     while cur.width() > 2 * s:
@@ -81,40 +80,15 @@ def depuis_image(plate, n):
     return img
 
 
-def vectoriel(n):
-    img = QImage(n, n, QImage.Format.Format_ARGB32_Premultiplied)
-    img.fill(Qt.GlobalColor.transparent)
-    p = QPainter(img)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    m = max(0.5, n * (1 - FILL) / 2)
-    r = QRectF(m, m, n - 2 * m, n - 2 * m)
-    plate = QPainterPath()
-    plate.addRoundedRect(r, r.width() * 0.27, r.width() * 0.27)
-    g = QLinearGradient(r.topLeft(), r.bottomLeft())
-    g.setColorAt(0, QColor("#1A1C20"))
-    g.setColorAt(1, QColor("#050506"))
-    p.fillPath(plate, g)
-    p.setPen(QPen(QColor(255, 255, 255, 46), max(1.0, n / 32)))       # bord de verre de la plaque
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(plate)
-    s = r.width()
-    h = s * 0.46
-    w = h * 0.90
-    cx = r.center().x() + s * 0.045                                   # centre optique, comme la source
-    cy = r.center().y()
-    tri = QPainterPath(QPointF(cx - w / 2, cy - h / 2))
-    tri.lineTo(QPointF(cx + w / 2, cy))
-    tri.lineTo(QPointF(cx - w / 2, cy + h / 2))
-    tri.closeSubpath()
-    tg = QLinearGradient(QPointF(cx - w / 2, cy - h / 2), QPointF(cx + w / 2, cy + h / 2))
-    tg.setColorAt(0, QColor("#FFFFFF"))
-    tg.setColorAt(1, QColor("#C9D0DA"))
-    pen = QPen(tg, s * 0.08)
-    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-    p.setPen(pen)
-    p.setBrush(tg)
-    p.drawPath(tri)
-    p.end()
+def petit(plate, n):
+    """16 et 20 px : la meme image, pleine taille et eclaircie, sinon le verre se perd dans le noir (27/12 : le
+    triangle blanc redessine a la main n'etait pas reconnu comme l'icone de l'appli)."""
+    img = depuis_image(plate, n, 1.0).convertToFormat(QImage.Format.Format_ARGB32)
+    for y in range(n):
+        for x in range(n):
+            c = img.pixelColor(x, y)
+            r, g, b = (min(1.0, v ** 0.7 * 1.2) for v in (c.redF(), c.greenF(), c.blueF()))
+            img.setPixelColor(x, y, QColor.fromRgbF(r, g, b, c.alphaF()))
     return img
 
 
@@ -129,7 +103,7 @@ def png_bytes(img):
 def main():
     QGuiApplication(sys.argv[:1] + ["-platform", "offscreen"])
     plate = detoure(QImage(os.path.join(ASSETS, "icone-source.png")))
-    render = lambda n: vectoriel(n) if n <= SMALL else depuis_image(plate, n)
+    render = lambda n: petit(plate, n) if n <= SMALL else depuis_image(plate, n)
     imgs = {n: render(n) for n in SIZES}
     blobs = [(n, png_bytes(imgs[n])) for n in SIZES]
     head = struct.pack("<HHH", 0, 1, len(blobs))
