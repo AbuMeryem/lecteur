@@ -1,4 +1,5 @@
 """Le lecteur : pilote libVLC depuis le thread GUI et expose son etat a QML (objet `player`)."""
+import ctypes
 import os
 import re
 import sys
@@ -109,12 +110,25 @@ class Player(QObject):
         self._probed.connect(self._on_probed)
         self._hdr_lut = ""
         self._hdr_found.connect(self._on_hdr)
+        self.stateChanged.connect(self._priorite)
         self.timer = QTimer(self)
         self.timer.setInterval(40)
         self.timer.timeout.connect(self._poll)
         self.timer.start()
 
     # ------------------------------------------------------------------ proprietes
+    def _priorite(self):
+        """En lecture, l'appli passe un cran devant les programmes ordinaires (comme --priority=abovenormal de mpv).
+        Mesure du 27/12, PC a 100 %, 4K HDR : 177 figements de plus de 60 ms en priorite normale, 26 ainsi. Normale
+        en pause ; les ffmpeg de fond gardent leur propre priorite basse."""
+        haute = self._state in ("opening", "playing")
+        if os.name != "nt" or haute == getattr(self, "_haute", False):
+            return
+        self._haute = haute
+        k = ctypes.windll.kernel32
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.SetPriorityClass(ctypes.c_void_p(k.GetCurrentProcess()), 0x8000 if haute else 0x20)
+
     @Property(bool, constant=True)
     def available(self):
         return True
