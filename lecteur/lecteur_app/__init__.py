@@ -1,2 +1,2 @@
 """Lecteur : lecteur video de bureau (libVLC + Qt Quick)."""
-VERSION = "1.3.1"
+VERSION = "1.3.2"

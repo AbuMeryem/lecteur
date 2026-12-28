@@ -314,7 +314,9 @@ def extract_window(video_path, tracks, start_ms, done_cb, tag=0, alive=None):
         p = os.path.join(cache, f"sous-titres-{o}.fenetre-{tag}.{kind}")
         files[o] = p
         outs += ["-map", f"0:s:{o}", "-c:s", "copy" if kind == "ass" else "srt", "-flush_packets", "1",
-                 "-f", "ass" if kind == "ass" else "srt", p]
+                 # ASS : ffmpeg retient toutes les repliques tant qu'il n'a pas vu la numero 0 du fichier ; lu en route,
+                 # il n'ecrivait donc rien (28/12 : pas de sous-titres avant la lecture du fichier entier)
+                 *(["-ignore_readorder", "1", "-f", "ass"] if kind == "ass" else ["-f", "srt"]), p]
     def present():
         return {o: p for o, p in files.items() if os.path.isfile(p)}
 
