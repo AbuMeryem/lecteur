@@ -117,6 +117,7 @@ Item {
             home.revealRows()
         }
         page = "home"
+        library.refresh_presence()
         medialib.refresh()
     }
     function showPlayer(fromHero) {
@@ -344,7 +345,8 @@ Item {
         const pv = playerView
         let done = true
         switch (e.key) {
-        case Qt.Key_Space: case Qt.Key_K: pv.togglePlay(); break
+        // touche gardee enfoncee : un seul basculement (comme mpv), sinon lecture et pause clignotent
+        case Qt.Key_Space: case Qt.Key_K: if (!e.isAutoRepeat) pv.togglePlay(); break
         case Qt.Key_Left: pv.seekBy(ctrl ? -30000 : -5000); break
         case Qt.Key_Right: pv.seekBy(ctrl ? 30000 : 5000); break
         case Qt.Key_J: pv.seekBy(-10000); break

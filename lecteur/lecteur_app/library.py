@@ -1,6 +1,7 @@
 """Historique et positions de lecture, persistes en JSON dans %APPDATA%\\Lecteur."""
 import json
 import os
+import threading
 import time
 
 from PySide6.QtCore import QObject, Property, QUrl, Signal, Slot
@@ -65,7 +66,11 @@ class Settings(QObject):
 
 
 class Library(QObject):
+    """Aucun acces au disque des videos depuis le fil de l'interface : le 29/12, une pause a fige l'appli plus de 5 s
+    (l'accueil reverifiait tout l'historique, des centaines de tests de presence, sur un disque dur endormi).
+    La presence des fichiers est relevee en arriere-plan et gardee en memoire ; l'ecriture aussi est en fond."""
     changed = Signal()
+    _presence_read = Signal(dict)
 
     def __init__(self):
         super().__init__()
@@ -78,6 +83,35 @@ class Library(QObject):
         for it in self.items:                 # entrees arretees au generique avant la regle des 90 %
             if not it.get("finished") and is_finished(it.get("position", 0), it.get("duration", 0)):
                 it["finished"], it["position"] = True, 0
+        # fichiers introuvables (chemins normalises), retenus d'une ouverture a l'autre : pas de carte qui clignote
+        self._absent = {os.path.normcase(it.get("path", "")) for it in self.items if it.get("absent")}
+        self._checking = False
+        self._presence_read.connect(self._on_presence)
+        self._io = threading.Lock()
+        self._to_write = None
+        self._wake = threading.Event()
+        jobs.background(self._writer)         # un seul fil, garde : en creer un a chaque pause faisait attendre l'appui
+        self.refresh_presence()
+
+    @Slot()
+    def refresh_presence(self):
+        """Releve en arriere-plan des fichiers disparus ou revenus ; l'accueil n'est refait que si cela change."""
+        if self._checking:
+            return
+        self._checking = True
+        files = [it.get("path", "") for it in self.items]
+        jobs.background(lambda: self._presence_read.emit({os.path.normcase(p): os.path.isfile(p) for p in files}))
+
+    @Slot(dict)
+    def _on_presence(self, seen):
+        self._checking = False
+        absent = {p for p, ok in seen.items() if not ok}
+        if absent != self._absent:
+            self._absent = absent
+            for it in self.items:
+                it["absent"] = os.path.normcase(it.get("path", "")) in absent
+            self.save()
+            self.changed.emit()
 
     def _find(self, path):
         key = os.path.normcase(os.path.abspath(path))
@@ -86,11 +120,30 @@ class Library(QObject):
                 return it
         return None
 
-    def save(self):
-        try:
-            _save_json(self.path, self.items[:MAX_ITEMS])
-        except Exception:
-            pass
+    def save(self, wait=False):
+        """Ecriture en arriere-plan, la derniere version gagne ; wait : tout de suite (fermeture de l'appli)."""
+        with self._io:
+            self._to_write = [dict(it) for it in self.items[:MAX_ITEMS]]
+        if wait:
+            self._write()
+        else:
+            self._wake.set()
+
+    def _writer(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            self._write()
+
+    def _write(self):
+        with self._io:
+            data, self._to_write = self._to_write, None
+            if data is None:
+                return                        # deja ecrit par un autre fil, avec cette version ou une plus recente
+            try:
+                _save_json(self.path, data)
+            except Exception:
+                pass
 
     # ---- appele par le lecteur ----
     def opened(self, path, duration_ms=0):
@@ -108,8 +161,20 @@ class Library(QObject):
             it["duration"] = int(duration_ms)
         it["last"] = time.time()
         self.items.insert(0, it)
+        self._absent.discard(os.path.normcase(path))
+        it["absent"] = False
         self.save()
         self.changed.emit()
+
+    def width(self, path):
+        """Largeur de la video vue a une ouverture precedente, 0 si inconnue."""
+        return int((self._find(path) or {}).get("width", 0))
+
+    def set_width(self, path, w):
+        it = self._find(path)
+        if it and it.get("width") != w:
+            it["width"] = int(w)
+            self.save()
 
     def resume_position(self, path):
         it = self._find(path)
@@ -120,7 +185,7 @@ class Library(QObject):
             return 0
         return int(pos)
 
-    def update(self, path, position_ms, duration_ms, thumb=None, emit=True, trim=None):
+    def update(self, path, position_ms, duration_ms, thumb=None, emit=True, trim=None, wait=False):
         it = self._find(path)
         if not it:
             return
@@ -133,7 +198,7 @@ class Library(QObject):
             it["thumb"] = thumb
             it["rev"] = int(time.time() * 1000)
             it["trim"] = list(trim) if trim else [0.0, 0.0]     # change l'adresse : l'image n'est pas reprise du cache
-        self.save()
+        self.save(wait)
         if emit:
             self.changed.emit()
 
@@ -142,7 +207,7 @@ class Library(QObject):
 
     # ---- expose a QML ----
     def _visible(self):
-        return [it for it in self.items if os.path.isfile(it.get("path", ""))]
+        return [it for it in self.items if os.path.normcase(it.get("path", "")) not in self._absent]
 
     def _view(self, it):
         thumb = it.get("thumb", "")

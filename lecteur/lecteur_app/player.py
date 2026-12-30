@@ -23,6 +23,28 @@ VLC_ARGS = ["--ignore-config", "--no-video-title-show", "--no-osd", "--no-sub-au
             "--no-avcodec-corrupted"]
 
 
+_4K = re.compile(r"(?<![a-z0-9])(2160p|4k|uhd)(?![a-z0-9])", re.I)
+
+
+def _nvidia_principale():
+    """L'ecran principal est-il pilote par une carte NVIDIA ? (portable a deux cartes : Intel dessine, donc non)"""
+    if os.name != "nt":
+        return False
+
+    class Dev(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_uint32), ("nom", ctypes.c_wchar * 32), ("carte", ctypes.c_wchar * 128),
+                    ("etat", ctypes.c_uint32), ("id", ctypes.c_wchar * 128), ("cle", ctypes.c_wchar * 128)]
+    i, d = 0, Dev(cb=ctypes.sizeof(Dev))
+    try:
+        while ctypes.windll.user32.EnumDisplayDevicesW(None, i, ctypes.byref(d), 0):
+            if d.etat & 4:                                       # DISPLAY_DEVICE_PRIMARY_DEVICE
+                return "nvidia" in d.carte.lower()
+            i += 1
+    except Exception:
+        pass
+    return False
+
+
 def _dec(b):
     return b.decode("utf-8", "replace") if isinstance(b, bytes) else (b or "")
 
@@ -65,6 +87,8 @@ class Player(QObject):
         self._path = ""
         self._title = ""
         self._state = "idle"           # idle, opening, playing, paused, ended, error
+        self._want = None              # (etat demande par l'utilisateur, instant) tant que VLC ne l'a pas atteint
+        self._play_since = 0.0         # derniere reprise : une pause n'est pas une image figee
         self._time = 0
         self._len = 0
         self._seekable = True
@@ -119,9 +143,9 @@ class Player(QObject):
     # ------------------------------------------------------------------ proprietes
     def _priorite(self):
         """En lecture, l'appli passe un cran devant les programmes ordinaires (comme --priority=abovenormal de mpv).
-        Mesure du 27/12, PC a 100 %, 4K HDR : 177 figements de plus de 60 ms en priorite normale, 26 ainsi. Normale
-        en pause ; les ffmpeg de fond gardent leur propre priorite basse."""
-        haute = self._state in ("opening", "playing")
+        Mesure du 27/12, PC a 100 %, 4K HDR : 177 figements de plus de 60 ms en priorite normale, 26 ainsi. Gardee
+        en pause (comme mpv) : l'appui qui relance doit repondre aussi vite ; les ffmpeg de fond ont leur priorite basse."""
+        haute = self._state in ("opening", "playing", "paused")
         if os.name != "nt" or haute == getattr(self, "_haute", False):
             return
         self._haute = haute
@@ -155,6 +179,8 @@ class Player(QObject):
 
     @Property(bool, notify=stateChanged)
     def playing(self):
+        if self._want:
+            return self._want[0] == "playing"
         return self._state in ("playing", "opening")
 
     @Property(int, notify=timeChanged)
@@ -260,13 +286,24 @@ class Player(QObject):
         # (le decodeur herite d'abord de l'entree) : d3d11va decode, VLC recopie l'image en P010 (comme le
         # « d3d11va-copy » de mpv). Mesure (_captures\fps\ab-*) : 4K HEVC 10 bits de ~3 a ~1 coeur, MAIS VLC livre
         # alors ses images moins regulierement (3 a 14 images en retard / 10 s contre 0 a 2) et, rendu sur la
-        # carte Intel, 16 a 19 images sautees. La fluidite prime : logiciel par defaut, LECTEUR_DECODAGE=materiel
-        # pour l'essayer.
-        if os.environ.get("LECTEUR_DECODAGE") == "materiel":
+        # carte Intel, 16 a 19 images sautees : logiciel par defaut. Mesure du 30/12 sur RTX 5070, PC a 100 %, 4K HDR :
+        # 24 images/s sans trou, 0,9 coeur contre 3,2 et 0,5 Go de memoire contre 1,1. Donc materiel pour le 4K quand
+        # une carte NVIDIA tient l'ecran. LECTEUR_DECODAGE=materiel ou logiciel : force pour un essai.
+        if self._materiel(path):
             m.add_option(":avcodec-hw=any")
         if start_ms > 0:
             m.add_option(f":start-time={start_ms / 1000:.3f}")
         return m
+
+    def _materiel(self, path):
+        force = os.environ.get("LECTEUR_DECODAGE")
+        if force in ("materiel", "logiciel"):
+            return force == "materiel"
+        if not hasattr(self, "_nvidia"):
+            self._nvidia = _nvidia_principale()
+        # largeur retenue a une ouverture precedente, sinon le nom du fichier : l'ouverture n'attend aucune analyse
+        large = self.library.width(path)
+        return self._nvidia and (large > 2560 if large else bool(_4K.search(os.path.basename(path))))
 
     @Slot(str)
     def open(self, path):
@@ -282,6 +319,7 @@ class Player(QObject):
         self.thumbs.cancel()
         self.incrust.cancel()
         self._path = path
+        self._want = None
         self.bridge.hdr = ""
         self._hdr_lut = ""
         self.bridge.set_color("", "")
@@ -394,7 +432,7 @@ class Player(QObject):
         if self._state != "playing" or self.bridge.frames_in == 0 or not self.bridge.last_frame_t:
             return
         now = time.perf_counter()
-        if now - self.bridge.last_frame_t < 2.5 or now - getattr(self, "_stall_fix_t", 0) < 6:
+        if now - max(self.bridge.last_frame_t, self._play_since) < 2.5 or now - getattr(self, "_stall_fix_t", 0) < 6:
             return
         self._stall_fix_t = now
         t = self.mp.get_time()
@@ -414,6 +452,8 @@ class Player(QObject):
             self._open_gate()
         st = str(self.mp.get_state()).split(".")[-1]
         old = self._state
+        if self._want and st in ("Playing", "Paused") and old != "opening":
+            st = self._settle(st)
         if st in ("Playing",):
             self._state = "playing"
         elif st == "Paused":
@@ -427,7 +467,11 @@ class Player(QObject):
             self._error = "Ce fichier ne peut pas être lu."
             self.errorChanged.emit()
         if self._state != old:
+            if self._state == "playing":
+                self._play_since = time.perf_counter()
             if self._state == "playing" and old == "opening":
+                if self._want:                       # pause demandee pendant l'ouverture : le delai part d'ici
+                    self._want = (self._want[0], time.perf_counter())
                 # la sortie audio peut naitre apres l'etat Playing : on reapplique jusqu'a ce qu'elle existe
                 self._apply_volume()
                 for ms in (250, 800, 2000):
@@ -478,6 +522,7 @@ class Player(QObject):
             vw, vh = self.mp.video_get_size(0) or (0, 0)
             if vw and vh and (vw, vh) != (self._vw, self._vh):
                 self._vw, self._vh = vw, vh
+                self.library.set_width(self._path, vw)
                 self.bridge.crop_to_visible(vw, vh)
                 self.videoChanged.emit()
         self._watch_gap()
@@ -491,7 +536,36 @@ class Player(QObject):
             self._last_save = now
             self.library.update(self._path, self._time, self._len, emit=False)
 
+    WANT_S = 3.0        # au-dela, l'etat reel de VLC reprend la main
+
+    def _settle(self, st):
+        """VLC change d'etat dans son propre fil, parfois en retard (disque lent), et ignore une demande contraire a
+        l'etat qu'il croit avoir (lib/media_player.c, set_pause). L'ordre de l'utilisateur est garde et redonne
+        jusqu'a ce que VLC y soit, sinon un appui sur Espace juste apres un autre se perdait."""
+        want, t = self._want
+        fait = (st == "Playing") == (want == "playing")
+        if time.perf_counter() - t > self.WANT_S:
+            self._want = None
+            if not fait:
+                QTimer.singleShot(0, self.stateChanged.emit)
+            return st
+        # meme conforme, l'ordre reste garde jusqu'au bout du delai : une pause plus ancienne peut encore arriver
+        if not fait:
+            self.mp.set_pause(0 if want == "playing" else 1)
+        return "Playing" if want == "playing" else "Paused"
+
+    def _ask(self, want):
+        """Ordre lecture / pause : affiche aussitot, execute par VLC, verifie par _poll."""
+        self._want = (want, time.perf_counter())
+        if self._state != "opening":
+            self.mp.set_pause(0 if want == "playing" else 1)
+            self._state = want
+            if want == "playing":
+                self._play_since = time.perf_counter()
+        self.stateChanged.emit()
+
     def _on_end(self):
+        self._want = None
         if self._loop:
             self._hush(4.0)
             self.media = self._make_media(self._path)
@@ -1006,17 +1080,15 @@ class Player(QObject):
         self._hush()
         if self._state == "ended":
             self.restart()
+        elif self._state == "opening":
+            self._ask("paused" if self.playing else "playing")
         elif self._state == "playing":
-            self.mp.set_pause(1)
-            self._state = "paused"
-            self.stateChanged.emit()
-            self.saveProgress(snapshot=False)
-        elif self._state in ("paused", "opening", "idle"):
+            self._ask("paused")
+            # position gardee, sans refaire l'accueil (cache derriere) : il se met a jour quand on y revient
+            self.library.update(self._path, self._time, self._len, emit=False)
+        elif self._state == "paused":
             self.bridge.frozen = False
-            self.mp.set_pause(0)
-            if self._state == "paused":
-                self._state = "playing"
-                self.stateChanged.emit()
+            self._ask("playing")
 
     @Slot(bool)
     def freezeVideo(self, on):
@@ -1026,12 +1098,12 @@ class Player(QObject):
 
     @Slot()
     def play(self):
-        if self._state in ("paused", "ended"):
+        if self._state in ("paused", "ended") or (self._state == "opening" and not self.playing):
             self.togglePause()
 
     @Slot()
     def pause(self):
-        if self._state == "playing":
+        if self._state == "playing" or (self._state == "opening" and self.playing):
             self.togglePause()
 
     @Slot()
@@ -1039,6 +1111,7 @@ class Player(QObject):
         if not self._path:
             return
         if self._state == "ended":
+            self._want = None
             self.media = self._make_media(self._path)
             self.mp.set_media(self.media)
             self.mp.play()
@@ -1112,7 +1185,7 @@ class Player(QObject):
 
     # ------------------------------------------------------------------ sauvegarde
     @Slot(bool)
-    def saveProgress(self, snapshot=True):
+    def saveProgress(self, snapshot=True, wait=False):
         if not self._path or self._state == "error":
             return
         if os.environ.get("LECTEUR_STATS"):          # essais : images decodees / affichees / perdues
@@ -1130,7 +1203,7 @@ class Player(QObject):
                 thumb = self.library.thumb_path(self._path)
                 if not img.save(thumb, "JPG", 85):
                     thumb = None
-        self.library.update(self._path, self._time, self._len, thumb=thumb,
+        self.library.update(self._path, self._time, self._len, thumb=thumb, wait=wait,
                             trim=self.bridge.last_trim if thumb else None)
 
     def stats(self):
@@ -1145,7 +1218,7 @@ class Player(QObject):
 
     def shutdown(self):
         try:
-            self.saveProgress(snapshot=True)
+            self.saveProgress(snapshot=True, wait=True)
         except Exception:
             pass
         self.timer.stop()

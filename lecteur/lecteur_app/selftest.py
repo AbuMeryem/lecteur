@@ -239,7 +239,16 @@ class Runner(QObject):
         """Fluidite sur le fichier --media : 12 s de lecture a LECTEUR_SAUT_MS, images recues / vues / perdues + CPU."""
         self.open(self.args.media[0], "ouvre fichier")
         self.step(lambda: self.player.seek(int(os.environ.get("LECTEUR_SAUT_MS", "600000"))), wait=2500, label="saut")
+        trous = []
+
+        class Compteur(list):                       # tous les trous entre deux images (LECTEUR_SACCADE_SEUIL)
+            def append(self, x):
+                trous.append(round(x[1] * 1000))
+                super().append(x)
+        self.step(lambda: (trous.clear(), setattr(self.player.bridge, "gaps", Compteur())))
         self.measure("lecture", 12)
+        self.step(lambda: self.log(f"trous entre images : {len(trous)}, pire {max(trous, default=0)} ms, "
+                                   f"processeur machine {psutil.cpu_percent(None)} %"))
 
     def sous_titres_etat(self, nom):
         """Qui dessine les sous-titres : piste VLC active (incrustee dans l'image) + texte de l'appli.
@@ -775,6 +784,99 @@ class Runner(QObject):
                 if r["vlc"] or not r["appli"]:
                     self.log(f"  replique {r['debut_ms']} ms : vlc={r['vlc']} appli={r['appli']}")
         self.step(bilan)
+
+    def sc_espace(self):
+        """Espace appuye en rafale (retour du 30/12 : delai, puis appuis ignores) : chaque appui bascule lecture et
+        pause, sans attendre le disque. L'historique pointe vers 42 fichiers dont le test de presence prend 20 ms,
+        comme sur un disque dur occupe. Video fabriquee a la volee, effacee a la fin."""
+        import subprocess
+        from . import paths
+        p, h = self.player, self.host
+        dossier = tempfile.mkdtemp(prefix="lecteur-essai-espace-")
+        self.temp_dirs.append(dossier)
+        video = self.args.media[0] if self.args.media else os.path.join(dossier, "essai.mp4")
+        lents = os.path.join(dossier, "lents")
+        os.makedirs(lents)
+        vrai = os.path.isfile
+        lenteur = float(os.environ.get("LECTEUR_DISQUE_MS", "20")) / 1000       # 0 : appuis perdus seulement
+        durees, calcul, etat = [], [], {"voulu": True, "perdus": 0, "appuis": 0}
+
+        def fabrique():
+            if not self.args.media:
+                subprocess.run([paths.ffmpeg_exe(), "-v", "error", "-y", "-f", "lavfi", "-i",
+                                "testsrc2=s=1920x1080:r=24:d=90", "-f", "lavfi", "-i", "sine=d=90", "-c:v", "libx264",
+                                "-preset", "ultrafast", "-c:a", "aac", video], timeout=60, check=True,
+                               creationflags=paths.CREATE_NO_WINDOW)
+            for k in range(42):
+                f = os.path.join(lents, f"video {k}.mkv")
+                open(f, "w").close()
+                self.ctx["library"].items.append({"path": f, "name": f"video {k}.mkv", "position": 200000,
+                                                  "duration": 3000000, "last": 1000.0 - k, "thumb": ""})
+
+            def lent(f):
+                if lenteur and str(f).startswith(lents):
+                    time.sleep(lenteur)
+                return vrai(f)
+            os.path.isfile = lent
+
+        def appui():
+            # l'etat avant l'appui doit etre celui voulu par l'appui precedent, sinon cet appui sera sans effet
+            if p.playing != etat["voulu"]:
+                etat["perdus"] += 1
+                etat["voulu"] = p.playing
+            t, c = time.perf_counter(), time.thread_time()
+            h.key(Qt.Key.Key_Space, " ")
+            durees.append(round((time.perf_counter() - t) * 1000, 1))
+            calcul.append(round((time.thread_time() - c) * 1000, 1))     # le reste : tour attendu sur un PC charge
+            etat["voulu"] = not etat["voulu"]
+            etat["appuis"] += 1
+
+        def vlc_joue():
+            return str(p.mp.get_state()).split(".")[-1] == "Playing"
+
+        def bilan(nom):
+            self.verifie(f"{nom} : aucun appui perdu", etat["perdus"] == 0 and vlc_joue() == etat["voulu"] == p.playing,
+                         {**etat, "vlc_joue": vlc_joue(), "etat": p.state})
+            self.verifie(f"{nom} : l'appui rend la main en moins de 30 ms", max(durees) < 30,
+                         {"ms": durees[:], "calcul_ms": calcul[:], "processeur": psutil.cpu_percent(None)})
+            durees.clear()
+            calcul.clear()
+            etat.update(voulu=p.playing, perdus=0, appuis=0)
+
+        self.step(fabrique, label="fabrique la video d'essai")
+        self.step(lambda: self.call("openFile", video), wait=5000,
+                  until=lambda: p.state == "playing" and p.bridge.frames_in > 3, label="ouvre la video")
+        self.step(lambda: etat.update(voulu=p.playing))
+        for ms in (30, 60, 90, 150, 300, 600):
+            for _ in range(9):
+                self.step(appui, wait=ms)
+            self.step(None, wait=900)
+            self.step(lambda ms=ms: bilan(f"rafale {ms} ms"))
+        # VLC en retard : chaque ordre n'agit que 400 ms plus tard (fil de lecture bloque par le disque), et un ordre
+        # conforme a l'etat encore affiche est ignore, comme dans lib/media_player.c
+        vrai_mp = p.mp
+
+        class Retard:
+            def __getattr__(self, n):
+                return getattr(vrai_mp, n)
+
+            def set_pause(self, v):
+                if vlc_joue() == bool(v):
+                    QTimer.singleShot(400, lambda: vrai_mp.set_pause(v))
+        self.step(lambda: setattr(p, "mp", Retard()), label="VLC en retard de 400 ms")
+        for n in (2, 3, 4, 5):
+            for _ in range(n):
+                self.step(appui, wait=130)
+            self.step(None, wait=2500)
+            self.step(lambda n=n: bilan(f"VLC en retard, {n} appuis"))
+        self.step(lambda: setattr(p, "mp", vrai_mp), wait=300)
+        # pause longue puis reprise : la reprise ne doit pas passer pour une image figee (saut inutile)
+        self.step(lambda: p.pause(), wait=3500)
+        self.step(lambda: etat.update(filet=getattr(p, "_stall_fix_t", 0)))
+        self.step(lambda: p.play(), wait=1000)
+        self.step(lambda: self.verifie("reprise apres pause longue : pas de relance",
+                                       getattr(p, "_stall_fix_t", 0) == etat["filet"] and vlc_joue(), {}))
+        self.step(lambda: setattr(os.path, "isfile", vrai))
 
     def sc_fluidite(self):
         """Fluidite pendant l'analyse : fichier --media lu 60 s a LECTEUR_SAUT_MS, mouchard des saccades branche
