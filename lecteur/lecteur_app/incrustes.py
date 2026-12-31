@@ -360,9 +360,9 @@ _SIZE = re.compile(r"[ ,](\d{2,5})x(\d{2,5})\b")
 _SAR = re.compile(r"SAR (\d+):(\d+)")
 
 
-def probe(path):
+def probe(path, alive=None):
     """(largeur, hauteur, rapport des pixels, duree ms) de la premiere piste video, d'apres ffmpeg."""
-    code, err = jobs.run(["-i", path], timeout=30)
+    err = jobs.describe(path, alive)
     dur = None
     m = re.search(r"Duration: (\d+):(\d+):(\d+\.\d+)", err)
     if m:
@@ -517,7 +517,7 @@ class Analyse:
                     return
                 self._seen, self._ivs, self._dur = cached[0], cached[1], cached[2]
                 self.stats = cached[3]
-        info = probe(path) if not (cached and self._dur and self._fully_seen()) else None
+        info = probe(path, lambda: gen == self._gen) if not (cached and self._dur and self._fully_seen()) else None
         if gen != self._gen:
             return
         if info is None:

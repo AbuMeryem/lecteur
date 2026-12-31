@@ -699,6 +699,22 @@ class Runner(QObject):
             vrai = _st.jobs.run          # 1800 = delai de l'extraction du fichier entier (subtitles)
             _st.jobs.run = lambda a, timeout=None: (time.sleep(3600), (-1, "essai"))[1] if timeout == 1800 \
                 else vrai(a, timeout)
+        # LECTEUR_ST_PANNE=3 : la lecture des pistes par ffmpeg (« -i ») echoue 4 fois apres 5 s, comme le 31/12 au
+        # lancement sur un PC sature : notre texte doit quand meme finir par prendre la main.
+        sonde = os.environ.get("LECTEUR_ST_PANNE") == "3"
+        essais = []
+        if sonde:
+            vrai_run = _st.jobs.run
+
+            def run_sature(a, *r, **k):
+                if a[0] != "-i":
+                    return vrai_run(a, *r, **k)
+                essais.append(time.perf_counter())
+                if len(essais) > 4:
+                    return vrai_run(a, *r, **k)
+                time.sleep(5)
+                return -1, "delai depasse"
+            _st.jobs.run = run_sature
         rel = []
         t_open = {}
 
@@ -747,6 +763,19 @@ class Runner(QObject):
             self.step(lambda: self.capture("st-panne"))          # la lettre de VLC doit etre la notre (police.py)
             self.step(bilan_panne)
             return
+        if sonde:
+            def bilan_sonde():
+                fin = rel[-20:]
+                b = {"essais": len(essais), "texte_appli_pret_s": next((r[0] for r in rel if r[5]), None),
+                     "vlc_dessine_a_la_fin": any(r[2] >= 0 for r in fin), "analyse_image_partie": p.incrust._dur > 0}
+                self.report["bilan_st"] = b
+                self.log("bilan sonde " + json.dumps(b, ensure_ascii=False))
+                self.verifie("lecture des pistes en echec au lancement : notre texte prend la main",
+                             b["texte_appli_pret_s"] is not None and not b["vlc_dessine_a_la_fin"], f"{b}")
+                self.verifie("lecture des pistes en echec au lancement : l'analyse de l'image part quand meme",
+                             b["analyse_image_partie"], f"{b}")
+            self.step(bilan_sonde)
+            return
         if not lente:
             self.step(None, wait=200, until=lambda: bool(p._extracted_files), timeout=600000,
                       label="extraction complete")
@@ -790,8 +819,9 @@ class Runner(QObject):
         pause, sans attendre le disque. L'historique pointe vers 42 fichiers dont le test de presence prend 20 ms,
         comme sur un disque dur occupe. Video fabriquee a la volee, effacee a la fin."""
         import subprocess
-        from . import paths
+        from . import library, paths
         p, h = self.player, self.host
+        ecrit, vrai_ecrit = {"n": 0}, library._save_json
         dossier = tempfile.mkdtemp(prefix="lecteur-essai-espace-")
         self.temp_dirs.append(dossier)
         video = self.args.media[0] if self.args.media else os.path.join(dossier, "essai.mp4")
@@ -818,6 +848,34 @@ class Runner(QObject):
                     time.sleep(lenteur)
                 return vrai(f)
             os.path.isfile = lent
+
+            # chaque enregistrement (historique, reglages) prend 300 ms : le 31/12, une pause attendait la fin de
+            # l'ecriture de la precedente (0,6 a 2,9 s, PC a 100 %)
+            def ecrit_lent(f, d):
+                if lenteur:
+                    time.sleep(0.3)
+                ecrit["n"] += 1
+                return vrai_ecrit(f, d)
+            library._save_json = ecrit_lent
+
+        def volume(v):
+            t = time.perf_counter()
+            p.setVolume(v)
+            durees.append(round((time.perf_counter() - t) * 1000, 1))
+
+        def bilan_volume():
+            self.verifie("volume regle 5 fois : rend la main en moins de 30 ms", max(durees) < 30, {"ms": durees[:]})
+            durees.clear()
+
+        def bilan_ecrit():
+            """Rien de perdu : ce qui est sur le disque est la derniere valeur demandee."""
+            with open(self.ctx["settings"].path, encoding="utf-8") as f:
+                vol = json.load(f).get("volume")
+            with open(self.ctx["library"].path, encoding="utf-8") as f:
+                pos = next((i["position"] for i in json.load(f) if i["path"] == os.path.abspath(video)), None)
+            voulu = self.ctx["library"]._find(video)["position"]
+            self.verifie("reglages et position bien enregistres", vol == 0.35 and pos == voulu and ecrit["n"] > 0,
+                         {"volume": vol, "position": pos, "voulue": voulu, "ecritures": ecrit["n"]})
 
         def appui():
             # l'etat avant l'appui doit etre celui voulu par l'appui precedent, sinon cet appui sera sans effet
@@ -876,6 +934,12 @@ class Runner(QObject):
         self.step(lambda: p.play(), wait=1000)
         self.step(lambda: self.verifie("reprise apres pause longue : pas de relance",
                                        getattr(p, "_stall_fix_t", 0) == etat["filet"] and vlc_joue(), {}))
+        for v in (0.75, 0.65, 0.55, 0.45, 0.35):
+            self.step(lambda v=v: volume(v), wait=60)
+        self.step(bilan_volume)
+        self.step(lambda: p.pause(), wait=2000)
+        self.step(bilan_ecrit)
+        self.step(lambda: setattr(library, "_save_json", vrai_ecrit))
         self.step(lambda: setattr(os.path, "isfile", vrai))
 
     def sc_fluidite(self):
@@ -1002,7 +1066,15 @@ class Runner(QObject):
             self.call("openFile", vids["a"])
         self.step(efface_cache_et_ouvre, wait=0, until=lambda: p.incrust.proc_alive(), timeout=10000,
                   label="analyse en cours sur la video 16:9 (cache efface)")
-        self.step(lambda: procs.update(p=p.incrust._proc) or self.call("openFile", vids["b"]), wait=600,
+        # jusqu'a 10 s : ffmpeg est en priorite la plus basse, Windows met 2 a 5 s a le fermer sur un PC a 100 %
+        # (mesure du 31/12, 7 ms sinon)
+        self.step(lambda: procs.update(p=p.incrust._proc) or self.call("openFile", vids["b"]), wait=0,
                   label="changement de fichier")
+        t0 = {}
+        self.step(lambda: t0.update(t=time.perf_counter()), wait=0)
+        self.step(None, wait=0, until=lambda: procs["p"] is None or procs["p"].poll() is not None
+                  or time.perf_counter() - t0["t"] > 10, timeout=15000, label="fin de l'analyse precedente")
         self.step(lambda: self.verifie("changement de fichier : ffmpeg arrete",
-                                       procs["p"] is not None and procs["p"].poll() is not None))
+                                       procs["p"] is not None and procs["p"].poll() is not None,
+                                       {"analyse_deja_finie": procs["p"] is None,
+                                        "tourne_encore": procs["p"] is not None and procs["p"].poll() is None}))

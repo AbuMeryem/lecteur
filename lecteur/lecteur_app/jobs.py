@@ -1,19 +1,24 @@
 """Travaux ffmpeg en arriere-plan (threads), sans console, en priorite basse."""
 import re
 import subprocess
+import sys
 import threading
+import time
 
 from . import paths
 
+ABOVE_NORMAL = 0x00008000
 
-def run(args, timeout=None):
-    """Execute ffmpeg (bloquant) ; renvoie (code, stderr)."""
+
+def run(args, timeout=None, priority=None):
+    """Execute ffmpeg (bloquant) ; renvoie (code, stderr). priority : classe Windows (BELOW_NORMAL par defaut)."""
     exe = paths.ffmpeg_exe()
     if not exe:
         return -1, "ffmpeg absent"
     try:
         p = subprocess.Popen([exe, "-nostdin", "-hide_banner", *args], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, creationflags=paths.SUBPROC_FLAGS)
+                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                             creationflags=paths.CREATE_NO_WINDOW | (priority or paths.BELOW_NORMAL))
         _tie(p)
         try:
             _, err = p.communicate(timeout=timeout)
@@ -84,9 +89,32 @@ def background(fn, *a):
 _STREAM = re.compile(r"Stream #0:(\d+)(?:\[0x[0-9a-f]+\])?(?:\(([^)]*)\))?: (Video|Audio|Subtitle|Data|Attachment): ([^\s,]+)")
 
 
-def probe_streams(path):
+PROBE_TRIES = 12
+
+
+def describe(path, alive=None):
+    """Description du fichier par ffmpeg (« -i »). alive() : le fichier est ouvert dans le lecteur, l'ecran attend ce
+    resultat ; on passe alors devant les autres programmes et on recommence tant que rien n'est lu.
+    31/12 : lancement sur un PC a 100 %, ffmpeg en priorite basse n'a pas repondu en 30 s, un seul essai : ni nos
+    sous-titres (VLC les a dessines en Arial tout l'episode) ni l'analyse de l'image."""
+    if alive is None:
+        return run(["-i", path], timeout=30)[1]
+    err = ""
+    for i in range(PROBE_TRIES):
+        code, err = run(["-i", path], timeout=30, priority=ABOVE_NORMAL)
+        if "Stream #" in err or not alive():
+            break
+        print(time.strftime("%Y-%m-%d %H:%M:%S"), f"pistes illisibles, essai {i + 1} : {'delai depasse' if err == 'delai depasse' else f'code {code}'}",
+              file=sys.stderr, flush=True)
+        time.sleep(min(5, 0.5 * (i + 1)))
+        if not alive():
+            break
+    return err
+
+
+def probe_streams(path, alive=None):
     """Flux (ordre du conteneur) d apres ffmpeg -i : ([(index, type, langue, codec)], duree ms, pq|hlg|vide, matrice)."""
-    code, err = run(["-i", path], timeout=30)
+    err = describe(path, alive)
     out = []
     for m in _STREAM.finditer(err):
         out.append((int(m.group(1)), m.group(3), (m.group(2) or "").strip(), m.group(4)))

@@ -387,7 +387,7 @@ class Player(QObject):
         self.optionsChanged.emit()
 
     def _probe(self, path):
-        streams, dur, transfer, matrix = jobs.probe_streams(path)
+        streams, dur, transfer, matrix = jobs.probe_streams(path, lambda: path == self._path)
         lut = ""
         if transfer:
             try:
@@ -1221,6 +1221,8 @@ class Player(QObject):
             self.saveProgress(snapshot=True, wait=True)
         except Exception:
             pass
+        self.library.flush()                # ecritures deposees et pas encore faites, rien de plus
+        self.settings.flush()
         self.timer.stop()
         self.thumbs.cancel()
         self.incrust.cancel()

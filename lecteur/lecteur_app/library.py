@@ -36,7 +36,42 @@ def _load_json(path, default):
         return default
 
 
-CREDITS_MS = 300_000            # arrete au generique : 90 % passes et moins de 5 min restantes (ref. Jellyfin 90 %)
+class Ecrivain:
+    """Enregistre un fichier JSON depuis un seul fil, garde ; la derniere version gagne. put() ne touche jamais au
+    disque et n'attend jamais une ecriture en cours : deux verrous, _data (depot, instantane) et _disque (ecriture).
+    31/12 : avec un seul verrou, une pause attendait la fin de l'ecriture precedente (jusqu'a 2,9 s, PC a 100 %)."""
+
+    def __init__(self, path):
+        self.path = path
+        self._data, self._disque, self._wake = threading.Lock(), threading.Lock(), threading.Event()
+        self._a_ecrire = None
+        jobs.background(self._fil)          # un seul fil : en creer un a chaque pause faisait attendre l'appui
+
+    def put(self, data):
+        with self._data:
+            self._a_ecrire = data
+        self._wake.set()
+
+    def flush(self):
+        """Fermeture de l'appli : attend l'ecriture en cours, puis ecrit ce qui reste."""
+        with self._disque:
+            with self._data:
+                data, self._a_ecrire = self._a_ecrire, None
+            if data is None:
+                return                      # deja ecrit, avec cette version ou une plus recente
+            try:
+                _save_json(self.path, data)
+            except Exception:
+                pass
+
+    def _fil(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            self.flush()
+
+
+CREDITS_MS = 300_000           # arrete au generique : 90 % passes et moins de 5 min restantes (ref. Jellyfin 90 %)
 
 
 def is_finished(pos, dur):
@@ -52,6 +87,7 @@ class Settings(QObject):
         self.path = os.path.join(paths.data_dir(), "reglages.json")
         self.data = {"volume": 0.8, "muted": False}
         self.data.update(_load_json(self.path, {}))
+        self._ecrivain = Ecrivain(self.path)
 
     def get(self, k, d=None):
         return self.data.get(k, d)
@@ -59,10 +95,10 @@ class Settings(QObject):
     def set(self, k, v):
         if self.data.get(k) != v:
             self.data[k] = v
-            try:
-                _save_json(self.path, self.data)
-            except Exception:
-                pass
+            self._ecrivain.put(dict(self.data))
+
+    def flush(self):
+        self._ecrivain.flush()
 
 
 class Library(QObject):
@@ -87,10 +123,7 @@ class Library(QObject):
         self._absent = {os.path.normcase(it.get("path", "")) for it in self.items if it.get("absent")}
         self._checking = False
         self._presence_read.connect(self._on_presence)
-        self._io = threading.Lock()
-        self._to_write = None
-        self._wake = threading.Event()
-        jobs.background(self._writer)         # un seul fil, garde : en creer un a chaque pause faisait attendre l'appui
+        self._ecrivain = Ecrivain(self.path)
         self.refresh_presence()
 
     @Slot()
@@ -122,28 +155,12 @@ class Library(QObject):
 
     def save(self, wait=False):
         """Ecriture en arriere-plan, la derniere version gagne ; wait : tout de suite (fermeture de l'appli)."""
-        with self._io:
-            self._to_write = [dict(it) for it in self.items[:MAX_ITEMS]]
+        self._ecrivain.put([dict(it) for it in self.items[:MAX_ITEMS]])
         if wait:
-            self._write()
-        else:
-            self._wake.set()
+            self.flush()
 
-    def _writer(self):
-        while True:
-            self._wake.wait()
-            self._wake.clear()
-            self._write()
-
-    def _write(self):
-        with self._io:
-            data, self._to_write = self._to_write, None
-            if data is None:
-                return                        # deja ecrit par un autre fil, avec cette version ou une plus recente
-            try:
-                _save_json(self.path, data)
-            except Exception:
-                pass
+    def flush(self):
+        self._ecrivain.flush()
 
     # ---- appele par le lecteur ----
     def opened(self, path, duration_ms=0):
