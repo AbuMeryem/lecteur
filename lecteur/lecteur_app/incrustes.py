@@ -58,6 +58,8 @@ MIN_OBS = 2                 # vu sur 2 fenetres d'analyse au moins (texte stable
 FILL_MAX = 0.65             # une lettre est faite de traits : un pave plein (carreau, voyant) n'en est pas une
 GAP_MS = 12000              # cartons separes de moins de 12 s : une seule sequence de generique (voir sequences)
 PERMANENT_MS = 60000        # present plus d'une minute : logo de chaine, pas un carton
+COIN = 0.25                 # coin : le quart gauche ou droit de l'image, la ou se posent les logos de chaine
+COIN_MS = 6000              # un carton de generique dure 2 a 5 s
 PAD_MS = 300                # marge autour d'une sequence (fondus d'entree et de sortie)
 IDLE_PRIORITY = 0x00000040  # IDLE_PRIORITY_CLASS : ffmpeg ne prend que le processeur que personne ne veut
 
@@ -91,11 +93,15 @@ def without_permanent(intervals, permanent=PERMANENT_MS, gap=30000, presence=0.3
     return [iv for g in groups if not (g[1] - g[0] > permanent and g[4] >= presence * (g[1] - g[0])) for iv in g[3]]
 
 
-def sequences(intervals, gap=GAP_MS, permanent=PERMANENT_MS):
+def sequences(intervals, gap=GAP_MS, permanent=PERMANENT_MS, en_cours=()):
     """Regroupe les intervalles en sequences : des cartons separes de moins de `gap` ms forment un seul generique
     (mesure sur l'episode de reference : jusqu'a 11,3 s entre deux cartons du meme generique). Les textes presents
-    plus d'une minute (logo de chaine) sont ignores. -> [[debut, fin, [rectangles]]]"""
-    ivs = sorted(without_permanent(intervals, permanent), key=lambda i: i[0])
+    plus d'une minute (logo de chaine) sont ignores. -> [[debut, fin, [rectangles]]]
+    en_cours : textes dont l'analyse n'a pas encore vu la fin. Range dans un coin et la depuis plus de COIN_MS, un tel
+    texte est tenu pour un logo : la minute qui le prouve n'est pas encore analysee, et d'ici la il faisait monter les
+    premieres repliques pour rien (31/12). S'il s'efface avant la minute, il redevient un carton ordinaire."""
+    logos = [i for i in en_cours if i[1] - i[0] >= COIN_MS and (i[2] >= 1 - COIN or i[4] <= COIN)]
+    ivs = sorted(without_permanent([i for i in intervals if i not in logos], permanent), key=lambda i: i[0])
     out = []
     for s, e, x0, y0, x1, y1 in ivs:
         box = [x0, y0, x1, y1]
@@ -108,11 +114,11 @@ def sequences(intervals, gap=GAP_MS, permanent=PERMANENT_MS):
     return out
 
 
-def zones_for(intervals, a_ms, b_ms):
+def zones_for(intervals, a_ms, b_ms, en_cours=()):
     """Rectangles de texte incruste a eviter pour une replique affichee de a_ms a b_ms : tous ceux des sequences
     qu'elle touche (meme decision pour toutes les repliques d'un generique : pas de va-et-vient)."""
     out = []
-    for s, e, boxes in sequences(intervals):
+    for s, e, boxes in sequences(intervals + list(en_cours), en_cours=[list(i) for i in en_cours]):
         if s - PAD_MS < b_ms and a_ms < e + PAD_MS:
             out += [b for b in boxes if b not in out]
     return out
@@ -412,7 +418,7 @@ class Analyse:
     def zones(self, a_ms, b_ms):
         with self._lock:
             try:
-                return zones_for(self._ivs + self._live, a_ms, b_ms)
+                return zones_for(self._ivs, a_ms, b_ms, self._live)
             except Exception:                   # jamais d'erreur dans la boucle de lecture : au pire, en bas
                 return []
 

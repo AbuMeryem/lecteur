@@ -612,6 +612,26 @@ class Runner(QObject):
         noms = [[250000 + i * 5000, 253000 + i * 5000, 0.2, 0.8, 0.3 + 0.03 * (i % 5), 0.84] for i in range(20)]
         v("generique de 100 s : aucun carton pris pour un logo",
           len(incrustes.without_permanent(noms)) == len(noms), len(incrustes.without_permanent(noms)))
+        # logo de chaine present depuis le debut, analyse en cours (vue jusqu'a t) : avant la minute qui le fait
+        # reconnaitre, il ne doit pas etirer le generique jusqu'a la premiere replique (31/12, 1 essai sur 3)
+        logo, rouge = [0.79, 0.8639, 0.92, 0.8917], (0.1, 0.80, 0.9, 0.93)   # place reservee : 80 % de la largeur
+        gen = [[6000, 9000, 0.2, 0.83, 0.41, 0.87], [12500, 15500, 0.2, 0.83, 0.43, 0.87]]
+        for coupe in (False, True):              # logo vu d'un trait, puis par morceaux (fond clair par moments)
+            faux_haut, rates = [], []
+            for t in range(6000, 75000, 250):
+                bouts = [[a, min(t, a + 5000)] for a in range(0, t, 7000)] if coupe else [[0, t]]
+                vus = [[a, b, *logo] for a, b in bouts if b - a >= 1250]
+                vus += [[a, min(b, t), *z] for a, b, *z in gen if t >= a + 1250]
+                # par morceaux : rien ne distingue le logo d'un carton avant la minute
+                live = [i for i in vus if i[1] == t]
+                finis = [i for i in vus if i[1] != t]
+                if (not coupe or t >= 60250) and incrustes.touche(incrustes.zones_for(finis, 2000, 4000, live), *rouge):
+                    faux_haut.append(t)
+                if t >= 16000 and not incrustes.touche(incrustes.zones_for(finis, 10000, 12000, live), *rouge):
+                    rates.append(t)
+            nom = "logo vu par morceaux" if coupe else "logo"
+            v(f"{nom}, analyse en cours : replique d'avant le generique en bas", not faux_haut, faux_haut[:6])
+            v(f"{nom}, analyse en cours : replique entre deux cartons en haut", not rates, rates[:6])
         # film 2,39:1 dans une fenetre 16:9 : bas du sous-titre dans la bande noire (y > 1 en fraction d'image)
         boite = (0.1, 0.868, 0.9, 1.04)
         v("bande noire : texte incruste au-dessus du sous-titre, on ne bouge pas",
