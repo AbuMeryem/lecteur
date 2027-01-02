@@ -962,6 +962,138 @@ class Runner(QObject):
         self.step(lambda: setattr(library, "_save_json", vrai_ecrit))
         self.step(lambda: setattr(os.path, "isfile", vrai))
 
+    def sc_miniatures(self):
+        """Apercus de la frise (retour du 02/01) : ouvrir un fichier par-dessus un autre montrait les images du premier ;
+        pendant le calcul, l'apercu defilait depuis le debut du film jusqu'a l'instant survole. Deux videos fabriquees :
+        la couleur de l'image dit quel fichier et quel instant. Le calcul est ralenti comme sur un gros fichier.
+        Avec --media : survol du vrai fichier pendant la lecture (delai de l'image, trous entre deux images)."""
+        from PySide6.QtGui import QImage
+        from . import jobs
+        p, h, th = self.player, self.host, self.ctx["thumbs"]
+        duree, vids, vus = 300, {}, []
+
+        def source():
+            s = self.item("apercu").property("source")
+            return s.toLocalFile() if hasattr(s, "toLocalFile") else str(s)
+
+        def survole(fr):
+            h.mouse("move", *self.at("timeline", fr, 0.5))
+
+        if self.args.media:
+            self._miniatures_reel(source, survole)
+            return
+        dossier = tempfile.mkdtemp(prefix="lecteur-essai-miniatures-")
+        self.temp_dirs.append(dossier)
+
+        def fabrique():
+            # fichier a : rouge ; fichier b : bleu ; le vert monte avec le temps (instant lisible dans l'image)
+            for nom, r, b in (("a", 230, 20), ("b", 20, 230)):
+                vids[nom] = os.path.join(dossier, nom + ".mp4")
+                code, err = jobs.run(["-y", "-f", "lavfi", "-i", f"color=black:s=320x180:r=10:d={duree},format=gbrp,"
+                                      f"geq=r={r}:b={b}:g='240*T/{duree}'", "-c:v", "libx264", "-preset", "ultrafast",
+                                      "-g", "50", "-pix_fmt", "yuv420p", vids[nom]], timeout=100)
+                if code:
+                    self.report["errors"].append("video d'essai: " + err[-300:])
+
+        def lit():
+            """Image montree par la frise : (fichier, instant en s, nom), ou None si rien n'est montre."""
+            src = source()
+            if not src:
+                return None
+            c = QImage(src).pixelColor(150, 100)
+            return "a" if c.red() > c.blue() else "b", round(c.green() / 240 * duree), os.path.basename(src)
+
+        def guette(fr, s, nom, fichier):
+            """Survole fr pendant s secondes : tout ce qui s'affiche doit etre l'instant demande du bon fichier."""
+            t = {}
+
+            def debut():
+                vus.clear()
+                t["t"] = time.perf_counter()
+                survole(fr)
+
+            def suit():
+                x = lit()
+                if not vus or vus[-1][1] != x:
+                    vus.append((round((time.perf_counter() - t["t"]) * 1000), x))
+                return time.perf_counter() - t["t"] > s
+
+            def bilan():
+                ims = [v for v in vus if v[1]]
+                faux = [v for v in ims if v[1][0] != fichier or abs(v[1][1] - fr * duree) > 12]
+                self.verifie(f"{nom} : rien d'autre que l'instant survole", not faux, {"nombre": len(faux), "faux": faux[:4]})
+                self.verifie(f"{nom} : la bonne image vient vite", any(v not in faux and v[0] < 2500 for v in ims), vus[:6])
+            self.step(debut, wait=0, until=suit, timeout=int(s * 1000) + 5000, label=nom)
+            self.step(bilan)
+
+        vrai_popen = jobs.popen
+
+        def popen_lent(a, *r, **k):              # calcul de fond ralenti : 8 fois la vitesse de lecture
+            i = a.index("-i")
+            return vrai_popen([*a[:i], "-readrate", "8", *a[i:]], *r, **k)
+
+        def ouvre(nom):
+            self.step(lambda: self.call("openFile", vids[nom]), wait=0, label=f"ouvre {nom}",
+                      until=lambda: p.state == "playing" and p.bridge.frames_in > 3 and p.duration > 0)
+        self.step(fabrique, label="fabrique les videos d'essai")
+        ouvre("a")
+        self.step(None, wait=200, until=lambda: th.done, timeout=40000, label="apercus du fichier a complets")
+        guette(0.5, 1.0, "fichier a complet", "a")
+        self.step(lambda: self.capture("min-complet"))
+        # b par-dessus a, souris restee sur la frise ; le calcul de b est lent
+        self.step(lambda: setattr(jobs, "popen", popen_lent))
+        ouvre("b")
+        guette(0.8, 6.0, "b ouvert par-dessus a", "b")
+        self.step(lambda: self.capture("min-par-dessus"))
+        guette(0.55, 2.5, "b, autre endroit pendant le calcul", "b")
+        for k in range(20):                      # balayage puis arret : l'image finale est celle de l'arret
+            self.step(lambda k=k: survole(0.3 + 0.03 * k), wait=30)
+        self.step(None, wait=400)
+        guette(0.95, 2.0, "b, arret apres un balayage", "b")
+        ouvre("a")                               # relu du cache
+        guette(0.7, 1.5, "retour au fichier a", "a")
+        # b avait ete quitte pendant son calcul : il doit reprendre et aller au bout
+        self.step(lambda: setattr(jobs, "popen", vrai_popen))
+        ouvre("b")
+        self.step(None, wait=300, until=lambda: th.done, timeout=40000, label="apercus du fichier b complets")
+        for fr in (0.02, 0.4, 0.99):
+            guette(fr, 0.8, f"b complet, {round(fr * 100)} %", "b")
+
+    def _miniatures_reel(self, source, survole):
+        """Vrai fichier, cache vide : delai de l'image a 8 endroits juste apres l'ouverture, puis 10 s de balayage
+        pendant la lecture, compare a 10 s sans toucher la frise (trous de plus de 100 ms entre deux images)."""
+        import random
+        p, hasard, delais, trous = self.player, random.Random(3), [], []
+        mes = self.report["mesures_min"] = {}
+
+        class Compteur(list):
+            def append(self, x):
+                trous.append(round(x[1] * 1000))
+                super().append(x)
+        self.open(self.args.media[0], "ouvre fichier")
+        self.step(None, wait=0, until=lambda: p.duration > 0)
+        for fr in (0.5, 0.9, 0.2, 0.7, 0.35, 0.97, 0.6, 0.1):
+            t = {}
+
+            def debut(fr=fr, t=t):
+                survole(fr)
+                t.update(t=time.perf_counter(), avant=source())
+
+            def la(t=t):
+                return source() not in ("", t["avant"])
+
+            def fin(fr=fr, t=t):
+                delais.append(round((time.perf_counter() - t["t"]) * 1000))
+                self.capture(f"reel-{round(fr * 100)}")
+            self.step(debut, wait=0, until=la, timeout=8000, label=f"survol a {round(fr * 100)} %")
+            self.step(fin, wait=300)
+        self.step(lambda: mes.update(delais_ms=delais), wait=0)
+        for cle, bouge in (("sans_survol", False), ("balayage", True)):
+            self.step(lambda: (trous.clear(), setattr(p.bridge, "gaps", Compteur())), wait=0, label=cle)
+            for _ in range(100):
+                self.step((lambda: survole(hasard.random())) if bouge else None, wait=100)
+            self.step(lambda cle=cle: mes.__setitem__(cle, {"trous": len(trous), "pire_ms": max(trous, default=0)}))
+
     def sc_fluidite(self):
         """Fluidite pendant l'analyse : fichier --media lu 60 s a LECTEUR_SAUT_MS, mouchard des saccades branche
         (comme dans l'appli), images recues / vues / jetees et processeur. LECTEUR_INCRUSTES=0 : sans analyse."""

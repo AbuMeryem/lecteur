@@ -76,7 +76,26 @@ Item {
         // apercu : suit le pointeur sans retard, borne a [98 ; largeur - 98]
         Item {
             id: prev
-            readonly property string src: tl.thumbSource && tl.duration > 0 ? (tl.thumbSource.count, tl.thumbSource.sourceFor(tl.hoverFrac * tl.duration)) : ""
+            readonly property real ms: tl.hoverFrac * tl.duration
+            readonly property string media: tl.thumbSource ? tl.thumbSource.media : ""
+            // image de l'instant survole ; vide si elle n'est pas encore prete (jamais une image prise ailleurs)
+            readonly property string src: tl.thumbSource && tl.duration > 0 ? (tl.thumbSource.count, tl.thumbSource.media, tl.thumbSource.sourceFor(ms)) : ""
+            // pendant un petit deplacement, l'image voisine tient le temps que la suivante arrive (0,2 s environ), pas
+            // plus ; apres un saut plus loin sur la frise, elle part aussitot : ce n'est pas l'instant demande
+            property string montree: ""
+            property real msMontree: 0
+            readonly property bool loin: Math.abs(ms - msMontree) > Math.max(10000, tl.duration * 0.02)
+            onLoinChanged: if (loin && src === "") { tenue.stop(); montree = "" }
+            onSrcChanged: {
+                if (src !== "") { tenue.stop(); montree = src; msMontree = ms }
+                else { if (opacity < 0.02 || loin) montree = ""; else tenue.restart(); demande() }
+            }
+            onMsChanged: demande()
+            onMediaChanged: { tenue.stop(); montree = tl.thumbSource ? tl.thumbSource.sourceFor(ms) : ""; msMontree = ms }
+            onVisibleChanged: if (!visible && src === "") montree = ""
+            function demande() { if (tl.active && src === "" && tl.thumbSource && tl.duration > 0) tl.thumbSource.demander(ms) }
+            Connections { target: tl; function onActiveChanged() { prev.demande() } }
+            Timer { id: tenue; interval: 350; onTriggered: prev.montree = prev.src }
             width: 196
             height: col.height
             // suit le pointeur sur un ressort serre sans rebond (0,18 s) : elle « colle » au pointeur avec une
@@ -109,13 +128,25 @@ Item {
                 id: col
                 width: parent.width
                 spacing: 6
-                RoundImage {
+                RoundImage {                       // cadre : attend l'image, qui s'y pose en fondu
                     width: 196; height: 110
                     radius: 10
-                    visible: prev.src !== ""
-                    source: prev.src
-                    layer.enabled: tl.hdrLut !== ""
-                    layer.effect: HdrEffect { lutSource: tl.hdrLut }
+                    visible: tl.thumbSource !== null && !tl.thumbSource.vide
+                    RoundImage {
+                        objectName: "apercu"
+                        anchors.fill: parent
+                        radius: 10
+                        ring1A: 0; ring2A: 0
+                        garde: true
+                        source: prev.montree
+                        opacity: ready ? 1 : 0
+                        Behavior on opacity {
+                            enabled: !Motion.reduced
+                            NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.eOut }
+                        }
+                        layer.enabled: tl.hdrLut !== ""
+                        layer.effect: HdrEffect { lutSource: tl.hdrLut }
+                    }
                 }
                 Label {
                     width: parent.width

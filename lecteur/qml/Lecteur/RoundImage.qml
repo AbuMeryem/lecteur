@@ -11,7 +11,8 @@ Item {
     property real zoom: 1.0                // recadrage supplementaire (1 = cover strict)
     property real panX: 0                  // parallaxe -1..1 : glisse le recadrage dans la marge du zoom
     property real panY: 0
-    readonly property bool ready: img.status === Image.Ready
+    property bool garde: false             // l'image precedente reste jusqu'a ce que la suivante soit chargee
+    readonly property bool ready: img.status === Image.Ready || (garde && img.status === Image.Loading && img.implicitWidth > 0)
     readonly property int m: 2
 
     Image {
@@ -21,6 +22,7 @@ Item {
         cache: true
         smooth: true
         mipmap: true
+        retainWhileLoading: r.garde
         sourceSize.width: Math.round(r.width * 2)
     }
     ShaderEffect {
@@ -42,7 +44,7 @@ Item {
             return Qt.vector4d(mu + r.panX * su, mv + r.panY * sv, du, dv)
         }
         property vector4d fill: Qt.vector4d(r.fill.r, r.fill.g, r.fill.b, r.fill.a)
-        property real hasImage: img.status === Image.Ready ? 1 : 0
+        property real hasImage: r.ready ? 1 : 0
         property real ring1A: r.ring1A
         property real ring2A: r.ring2A
         property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1

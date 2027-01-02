@@ -316,7 +316,7 @@ class Player(QObject):
             self.saveProgress(snapshot=True)
         self.bridge.clear()
         self.mp.stop()
-        self.thumbs.cancel()
+        self.thumbs.open("")          # les apercus du fichier precedent disparaissent tout de suite
         self.incrust.cancel()
         self._path = path
         self._want = None
@@ -354,6 +354,7 @@ class Player(QObject):
             self.stateChanged.emit()
             self.errorChanged.emit()
             return
+        self.thumbs.open(path)
         self._resume_to = self.library.resume_position(path)
         self.library.opened(path)
         self.media = self._make_media(path, self._resume_to)
@@ -487,12 +488,12 @@ class Player(QObject):
         if ln > 0 and ln != self._len:
             self._len = ln
             self.library.opened(self._path, ln) if self._scans == 0 else None
-            if not self.thumbs.ready and self.thumbs.count == 0:
+            if not self.thumbs.ready:
                 # au-dela du 1080p, l'apercu attend que la lecture soit installee (le decodage 4K a la priorite)
                 path = self._path
 
                 def go():
-                    if self._path == path and self.thumbs.count == 0 and not self.thumbs.ready:
+                    if self._path == path:
                         self.thumbs.start(path, ln)
 
                 def decide():
